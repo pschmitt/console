@@ -1,0 +1,18 @@
+# Changelog
+
+## Unreleased
+
+- First version, extracted from
+  [luks-ssh-unlock](https://github.com/pschmitt/luks-ssh-unlock): the
+  `console` binary and the `console-core` library.
+- One configuration file (`~/.config/console/config.toml`, after
+  `/etc/console/config.toml`) with named consoles of type `vnc`,
+  `openstack`, `oci` and `command`, and `[defaults]`.
+- `console NAME`, `console ls`, the picker, ad-hoc consoles from
+  `vnc://`, `openstack://` and `oci://` URIs or `--type`, `--read-only`,
+  `--view` and `-o KEY=VALUE`.
+- Passwords from `password_file`, `password_command`, `--password` or
+  `CONSOLE_PASSWORD`.
+- `CONSOLE_GRAPHICS` replaces `LUKS_SSH_UNLOCK_GRAPHICS`, which still
+  works.
+- NixOS and Home Manager modules (`programs.console`).

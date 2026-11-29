@@ -1,0 +1,116 @@
+# Usage
+
+```sh
+console [OPTIONS] [TARGET]
+console open [OPTIONS] TARGET
+console ls [--names | --json]
+console tui [--read-only]
+console completions bash|zsh|fish|elvish|powershell
+```
+
+Without a target, `console` opens the [picker](#the-picker). With one, it
+opens that console's first view (or the one `--view` names) and returns its
+exit status.
+
+## Targets
+
+A target is one of:
+
+- **The name of a console** in the [configuration](configuration.md).
+- **A URI**, for a console that is not configured:
+  - `vnc://[USER@]HOST[:PORT]`
+  - `openstack://SERVER?cloud=NAME`
+  - `oci://INSTANCE?profile=NAME`
+
+  Query parameters are settings of the configuration
+  (`?views=["log"]&cloud=prod`). A password in the URI is refused.
+- **Anything, with `--type`**: the host (`vnc`), server (`openstack`),
+  instance (`oci`) or command (`command`).
+
+A console named like a subcommand (`ls`) is opened with `console open ls`.
+
+## Options
+
+| Option | |
+| --- | --- |
+| `-c, --config FILE` | Use FILE instead of the system's and the user's configuration (also `$CONSOLE_CONFIG`) |
+| `-r, --read-only` | Never send keyboard or mouse input |
+| `-v, --view VIEW` | `vnc`, `serial`, `log` or `auto` (default: the console's first view) |
+| `-t, --type TYPE` | Open TARGET as an ad-hoc console of this type |
+| `--port PORT` | The VNC port |
+| `--allow-remote` | Accept an unencrypted VNC connection to a host that is not on loopback |
+| `-u, --username NAME` | User name, for the consoles that take one |
+| `-p, --password PASSWORD` | The password itself (also `$CONSOLE_PASSWORD`) |
+| `--password-file FILE` | A file whose first line is the password |
+| `--password-command CMD` | A command that prints the password |
+| `-o, --option KEY=VALUE` | Any other [setting](configuration.md#settings), repeatable |
+
+`--password` on the command line is visible to every user in the process
+list; prefer `--password-file`, `--password-command` or
+`CONSOLE_PASSWORD`. A password given on the command line replaces the
+configured one.
+
+`-o` values are read as TOML when they are valid TOML (`-o quality=6`,
+`-o 'views=["vnc"]'`) and as strings otherwise (`-o cloud=prod`).
+
+```sh
+console --type vnc --allow-remote -u admin --password-command 'rbw get kvm' 10.0.0.2
+console --type command 'virsh console vm1'
+console -o cloud=staging web-1
+```
+
+## Text consoles
+
+Serial consoles, console logs and commands run in the current terminal.
+
+- **OpenStack**: `Ctrl+]` detaches. With `--read-only`, nothing typed is
+  sent except the detach key. The `auto` view falls back to the console
+  log when the server has no serial console.
+- **OCI**: an SSH session; `~.` disconnects. It cannot be opened read-only.
+- **Command**: runs with `sh -c` until it exits.
+
+## The graphical viewer
+
+| Key | |
+| --- | --- |
+| `Ctrl+]` | Leave the viewer (quit, or back to the picker) |
+| `Ctrl+T` | Toggle view-only (not for read-only consoles) |
+| `Ctrl+R`, `F5` | Reconnect |
+| `F6` | Switch to the console's next view |
+| `q`, `Esc` | Leave, while view-only |
+
+Every other key and the mouse go to the remote desktop. See
+[viewer.md](viewer.md) for the terminals it works in.
+
+## The picker
+
+`console` (or `console tui`) lists the configured consoles, with entries
+that do not check out marked as invalid.
+
+| Key | |
+| --- | --- |
+| `↑` `↓`, `j` `k`, `g` `G` | Move |
+| `Enter` | Open the console's first view |
+| `v` | Open its graphical view |
+| `s` | Open its text view |
+| `/` | Filter by name or description (`Enter` keeps it, `Esc` clears it) |
+| `q`, `Esc`, `Ctrl+C` | Quit |
+
+A text console takes over the terminal and the picker comes back when it
+ends. `console tui --read-only` opens every console read-only.
+
+## Listing
+
+`console ls` prints a table of the configured consoles and exits with 1
+when one of them is invalid. `--names` prints the names only, `--json` one
+JSON object per console (`name`, `type`, `views`, `read_only`,
+`description`, or `error`).
+
+## Environment
+
+| Variable | |
+| --- | --- |
+| `CONSOLE_CONFIG` | The configuration file (like `--config`) |
+| `CONSOLE_PASSWORD` | The password (like `--password`) |
+| `CONSOLE_GRAPHICS` | `kitty` to draw pictures in a terminal that is not recognised, `off` never to |
+| `CONSOLE_VNC_TRACE` | Report what the viewer learns about the server on stderr |

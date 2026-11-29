@@ -1,0 +1,70 @@
+# Providers
+
+What each console type does, and what it needs on the machine that runs
+`console`. The settings are in [configuration.md](configuration.md).
+
+## `vnc`
+
+A host and port that speak RFB (VNC). Supported security types: none and
+VNC password authentication. Encodings: Tight (with JPEG), ZRLE, zlib, raw
+and CopyRect, plus the desktop-size and QEMU extended key event extensions.
+
+The connection goes to the address the host resolved to, and without
+`allow_remote` every address has to be a loopback address, so a name that
+stops pointing at this machine is refused rather than followed.
+
+Needs: nothing.
+
+## `openstack`
+
+A Nova server's consoles:
+
+- **serial**: `openstack console url show --serial` gives a single-use
+  console URL; `console` opens the WebSocket to the serial proxy itself and
+  relays the terminal. The URL is a credential: it is never written,
+  logged or shown.
+- **log**: `openstack console log show`, polled every few seconds, with the
+  guest's escape sequences cleaned up (colours stay).
+- **auto**: serial, and the log when the cloud has no serial console for
+  the server.
+- **vnc**: `openstack console url show --novnc`, then RFB over the noVNC
+  proxy's WebSocket, in-process (no local port).
+
+`wss://` proxies are checked against the bundled web PKI roots and
+`ca_file`; there is no way to turn verification off. The proxy must be the
+host the console URL names.
+
+Run as root through `sudo`, the `openstack` client runs as the user who
+started `sudo`, so root needs no cloud credentials.
+
+Needs: the `openstack` client (python-openstackclient) and credentials for
+it (`clouds.yaml` or `OS_*`).
+
+## `oci`
+
+An Oracle Cloud instance's consoles, through an instance console
+connection:
+
+- **serial**: creates a console connection with your public key, waits for
+  it to become active, and runs `ssh` with the connection string checked
+  against the documented shape (the provider's string is never handed to a
+  shell).
+- **vnc**: the same connection, with an `ssh -N -L` tunnel to the
+  instance's VNC port that listens on a Unix socket in a private `0700`
+  directory, never on a TCP port.
+
+The connection is tagged and owned by a small helper process that deletes
+it when `console` ends, also when it is killed. OCI allows one console
+connection per instance: by default other connections that are in the way
+are deleted (`close_others = false` waits for them instead).
+
+Needs: the `oci` CLI and its configuration, `ssh`, and an RSA key pair
+(OCI does not take other key types for console connections).
+
+## `command`
+
+Any command that gives a console on a terminal: `ipmitool sol activate`,
+`virsh console`, `picocom /dev/ttyUSB0 -b 115200`, `ssh -t jump screen -x`.
+It runs with `sh -c` and inherits the terminal.
+
+Needs: whatever the command needs.
