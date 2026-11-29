@@ -285,6 +285,12 @@ async fn run(
     .build();
     updates.send(Ok(Update::Pushing(true))).await?;
     updates.send(Ok(Update::Scancodes)).await?;
+    // The viewer allocates its framebuffer from this event, before any damage.
+    updates
+        .send(Ok(Update::Resolution(
+            (image.width(), image.height()).into(),
+        )))
+        .await?;
 
     let mut buttons = 0;
     let mut layout_announced = false;

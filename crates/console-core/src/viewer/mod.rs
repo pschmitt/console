@@ -137,6 +137,7 @@ pub struct PaneOptions<'a> {
 pub struct KeyHints {
     pub toggle_input: String,
     pub restart: String,
+    pub cancel: String,
     pub next: String,
     pub exit: String,
 }
@@ -146,6 +147,7 @@ impl Default for KeyHints {
         Self {
             toggle_input: "Ctrl+T".into(),
             restart: "Ctrl+R/F5".into(),
+            cancel: String::new(),
             next: "F6".into(),
             exit: String::new(),
         }
@@ -641,6 +643,9 @@ impl Viewer {
                         format!("{} starts over", self.keys.restart).dim(),
                     ));
                 }
+            }
+            if !self.keys.cancel.is_empty() {
+                loading.push(Line::from(format!("{} cancels", self.keys.cancel).dim()));
             }
             render_loading(f, inner, loading);
             return;

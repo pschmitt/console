@@ -110,6 +110,7 @@ fn viewer_loop(
         restart: keys.hint(Action::Restart).into(),
         next: keys.hint(Action::Next).into(),
         exit: keys.hint(Action::Quit).into(),
+        cancel: "Ctrl+C".into(),
     });
     let title = match &console.description {
         Some(d) => format!(" {} · {} ", console.name, d),
@@ -140,7 +141,7 @@ fn viewer_loop(
         }
         match event::read()? {
             Event::Key(k) if matches!(k.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
-                if keys.is(Action::Quit, k) || (viewer.ended().is_some() && is_interrupt(k)) {
+                if keys.is(Action::Quit, k) || (!viewer.framed() && is_interrupt(k)) {
                     break Exit::Quit;
                 } else if keys.is(Action::Detach, k) {
                     break Exit::Back;
@@ -625,15 +626,14 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
         if picker.read_only {
             force_read_only(&mut console);
         }
-        let view = match want {
-            None => Some(console.views[0].clone()),
+        let index = match want {
+            None => Some(0),
             Some(graphical) => console
                 .views
                 .iter()
-                .find(|v| v.target.graphical() == graphical)
-                .cloned(),
+                .position(|v| v.target.graphical() == graphical),
         };
-        let Some(view) = view else {
+        let Some(index) = index else {
             picker.status = format!(
                 "{} has no {} view",
                 console.name,
@@ -645,9 +645,15 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
             );
             continue;
         };
+        if crate::run::needs_password(&console)
+            && let Err(error) = screen.suspend(|| crate::run::prompt_for_password(&mut console))
+        {
+            picker.status = format!("{}: {error:#}", console.name);
+            continue;
+        }
         let mut quit = false;
         let result = crate::run::session(&console, || {
-            let mut view = view.clone();
+            let mut view = console.views[index].clone();
             loop {
                 if !view.target.graphical() {
                     break screen.suspend(|| crate::run::external(&console, &view));

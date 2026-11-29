@@ -426,12 +426,14 @@ fn pick(config: Config, read_only: bool, display: &DisplayArgs) -> Result<i32> {
 }
 
 fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
-    let (console, settings) = resolve(config, args)?;
-    let view = console.view(args.view)?.clone();
+    let (mut console, settings) = resolve(config, args)?;
+    console.view(args.view)?;
+    run::prompt_for_password(&mut console)?;
+    let view = console.view(args.view)?;
     run::session(&console, || {
         tui::show(
             &console,
-            &view,
+            view,
             &settings,
             args.display.fullscreen(settings.fullscreen),
         )

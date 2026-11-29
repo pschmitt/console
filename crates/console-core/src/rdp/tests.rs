@@ -72,6 +72,10 @@ async fn roundtrip(protocol: SecurityProtocol) -> Result<()> {
             assert_eq!(rdp.resolution().await, (640, 480));
             assert!(matches!(rdp.recv().await?, Update::Pushing(true)));
             assert!(matches!(rdp.recv().await?, Update::Scancodes));
+            let Update::Resolution(screen) = rdp.recv().await? else {
+                bail!("RDP must announce its desktop size before sending pixels");
+            };
+            assert_eq!(screen, (640, 480).into());
             let Update::Bgra(rect, data) = rdp.recv().await? else {
                 bail!("expected RDP graphics");
             };

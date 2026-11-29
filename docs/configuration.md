@@ -147,6 +147,8 @@ has to resolve to a loopback address (an SSH tunnel, a local proxy) unless
 Use either `tls_fingerprint` or `ca_file`. A fingerprint also works when
 an SSH tunnel exposes the server as `127.0.0.1`. Supply credentials using
 a password source or the CLI's `CONSOLE_PASSWORD` environment variable.
+With no password source, Console prompts in the terminal before running
+the session's start command, including when opened from the picker.
 See [the RDP provider](providers.md#rdp).
 
 ### `pikvm`

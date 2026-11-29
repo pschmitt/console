@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- RDP prompts for a password when the entry has no configured password source.
+- Publish the initial RDP desktop size so the viewer can draw the first frame.
+- Ctrl+C cancels a graphical console while its first frame is pending.
+
 - OCI console identities can use an SSH agent and a public key command, including rbw.
 
 - Color the terminal console table by provider and highlight read-only and invalid entries.
