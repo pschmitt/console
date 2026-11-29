@@ -2063,11 +2063,17 @@ esac
         fx.write("foreign", "1");
         let mut opts = fx.opts.clone();
         opts.keep_others = true;
-        let start = Instant::now();
         let err = format!("{:#}", run(&opts).unwrap_err());
         assert!(err.contains("already has a console connection"), "{err}");
         assert!(err.contains("OCI allows only one"), "{err}");
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            fx.log()
+                .iter()
+                .filter(|line| line.contains("instance-console-connection create"))
+                .count(),
+            1,
+            "a foreign connection should stop creation without retrying"
+        );
         assert!(fx.deletes().is_empty(), "never someone else's");
     }
 
