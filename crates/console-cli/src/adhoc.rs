@@ -45,6 +45,9 @@ pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console
     if base.kind == Some(Kind::Pikvm) && args.password.is_some() {
         bail!("a PiKVM needs --password-file or --password-command");
     }
+    if base.kind == Some(Kind::Rdp) && args.password.is_some() {
+        bail!("enter the RDP password at the FreeRDP prompt");
+    }
     let mut base = base;
     // A password given here replaces the configured one, of whatever kind.
     if args.password_file.is_some() || args.password_command.is_some() || args.password.is_some() {
@@ -85,7 +88,7 @@ fn entry_for(kind: Kind, target: &str) -> Result<Entry> {
     };
     match kind {
         Kind::Pikvm => e.url = Some(target.to_string()),
-        Kind::Vnc => e.host = Some(target.to_string()),
+        Kind::Vnc | Kind::Rdp => e.host = Some(target.to_string()),
         Kind::Openstack => e.server = Some(target.to_string()),
         Kind::Oci => e.instance = Some(target.to_string()),
         Kind::Command => e.command = Some(target.to_string()),
@@ -125,13 +128,17 @@ fn from_uri(uri: &str, overrides: &mut Entry) -> Result<(String, Entry)> {
         entry.username = Some(url.username().to_string());
     }
     if let Some(port) = url.port() {
-        if kind != Kind::Vnc {
-            bail!("only a vnc:// URI takes a port");
+        if !matches!(kind, Kind::Vnc | Kind::Rdp) {
+            bail!("only vnc:// and rdp:// URIs take a port");
         }
         entry.port = Some(u32::from(port));
     }
     let pairs: Vec<String> = url.query_pairs().map(|(k, v)| format!("{k}={v}")).collect();
-    *overrides = settings(&pairs)?.with_defaults(overrides);
+    let query = settings(&pairs)?;
+    if query.start_command.is_some() || query.stop_command.is_some() {
+        bail!("set start_command and stop_command in trusted configuration or with --option");
+    }
+    *overrides = query.with_defaults(overrides);
     Ok((host.to_string(), entry))
 }
 

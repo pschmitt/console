@@ -5,7 +5,7 @@
 <h1 align="center">console</h1>
 
 <p align="center">
-  Open remote consoles by name: VNC desktops, OpenStack and OCI serial and
+  Open remote consoles by name: VNC and RDP desktops, OpenStack and OCI serial and
   graphical consoles, and anything else that runs in a terminal.
 </p>
 
@@ -18,9 +18,8 @@ Every cloud and every lab has its own way to reach a machine's console:
 `openstack console url show`, an OCI console connection plus an SSH tunnel,
 a VNC port behind a jump host, `ipmitool sol activate`. `console` keeps the
 connection details of all of them in one configuration file and opens any
-of them with `console NAME`, in the terminal you are already in. The
-graphical consoles are drawn with the Kitty graphics protocol, so there is
-no separate VNC window.
+of them with `console NAME`. VNC and PiKVM use the Kitty graphics protocol
+to draw in your terminal. RDP opens a FreeRDP window.
 
 ## Features
 
@@ -30,6 +29,9 @@ no separate VNC window.
 - **In-terminal VNC viewer** with keyboard, mouse, remote resizing and
   layout-correct keys for QEMU guests, in kitty, WezTerm, Ghostty and
   Konsole, also inside tmux. See [docs/viewer.md](docs/viewer.md).
+- **RDP** opens a FreeRDP window. See [docs/providers.md](docs/providers.md#rdp).
+- **Lifecycle commands** can start and stop equipment or an SSH tunnel. See
+  [docs/configuration.md](docs/configuration.md#lifecycle-commands).
 - **OpenStack**: the serial console over the console proxy's WebSocket,
   the console log when there is no serial console, and the noVNC console.
 - **OCI**: the serial console over SSH and the graphical console through a
@@ -37,7 +39,7 @@ no separate VNC window.
 - **PiKVM** brings kvmd video, keyboard and mouse into the same viewer. See
   [docs/providers.md](docs/providers.md#pikvm).
 - **Read-only mode** for watching a console without sending a key.
-- **Ad-hoc consoles** from a URI (`vnc://`, `openstack://`, `oci://`) or
+- **Ad-hoc consoles** from a URI (`vnc://`, `rdp://`, `openstack://`, `oci://`) or
   `--type`, without a configuration entry. See [docs/usage.md](docs/usage.md).
 - **A picker** that lists the configured consoles and opens one.
 - **A Rust library**, `console-core`, for embedding the consoles and the
@@ -73,6 +75,7 @@ console web-1                       # serial console (Ctrl+] detaches)
 console web-1 --view vnc            # the graphical console instead
 console --read-only web-1           # watch without typing
 console vnc://127.0.0.1:5901        # an ad-hoc VNC desktop
+console rdp://desktop.example.com  # an ad-hoc RDP desktop
 console                             # pick one from a list
 ```
 

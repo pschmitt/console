@@ -73,6 +73,9 @@ enum Exit {
 
 /// Show a graphical view full-screen until the user leaves.
 pub fn show(console: &Console, view: &View) -> Result<i32> {
+    if !matches!(view.target, Target::Vnc(_)) {
+        return crate::run::external(console, view);
+    }
     let mut screen = Screen::enter();
     let more = console.views.len() > 1;
     let exit = viewer_loop(&mut screen, console, view, more, true)?;
@@ -80,10 +83,7 @@ pub fn show(console: &Console, view: &View) -> Result<i32> {
     if let Exit::Next = exit {
         let i = console.views.iter().position(|v| v == view).unwrap_or(0);
         let next = &console.views[(i + 1) % console.views.len()];
-        if next.target.graphical() {
-            return show(console, next);
-        }
-        return crate::run::text(console, next);
+        return show(console, next);
     }
     Ok(0)
 }
@@ -371,7 +371,7 @@ pub fn pick(config: Config, read_only: bool) -> Result<i32> {
                 .find(|v| v.target.graphical() == graphical)
                 .cloned(),
         };
-        let Some(mut view) = view else {
+        let Some(view) = view else {
             picker.status = format!(
                 "{} has no {} view",
                 console.name,
@@ -383,24 +383,23 @@ pub fn pick(config: Config, read_only: bool) -> Result<i32> {
             );
             continue;
         };
-        picker.status.clear();
-        loop {
-            if view.target.graphical() {
+        let result = crate::run::session(&console, &view, || {
+            let mut view = view.clone();
+            loop {
+                if !matches!(view.target, Target::Vnc(_)) {
+                    break screen.suspend(|| crate::run::external(&console, &view));
+                }
                 match viewer_loop(&mut screen, &console, &view, console.views.len() > 1, false)? {
-                    Exit::Back => break,
+                    Exit::Back => break Ok(0),
                     Exit::Next => view = next_view(&console, &view),
                 }
-            } else {
-                let name = console.name.clone();
-                let result = screen.suspend(|| crate::run::text(&console, &view));
-                picker.status = match result {
-                    Ok(0) => String::new(),
-                    Ok(code) => format!("{name}: exited with status {code}"),
-                    Err(e) => format!("{name}: {e:#}"),
-                };
-                break;
             }
-        }
+        });
+        picker.status = match result {
+            Ok(0) => String::new(),
+            Ok(code) => format!("{}: exited with status {code}", console.name),
+            Err(e) => format!("{}: {e:#}", console.name),
+        };
     }
     Ok(0)
 }

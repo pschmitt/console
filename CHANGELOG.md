@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Open RDP desktops with FreeRDP from named consoles, the picker or an
+  `rdp://` URI.
+- Run optional `start_command` and `stop_command` hooks around a console
+  session to power equipment on and off or manage an SSH tunnel.
+
 - First version, extracted from
   [luks-ssh-unlock](https://github.com/pschmitt/luks-ssh-unlock): the
   `console` binary and the `console-core` library.

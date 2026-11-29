@@ -40,7 +40,7 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 
 - `[consoles.NAME]` is one console. A name is letters, digits and
   `. _ - @ +`, and does not start with `-`.
-- `type` is required: `vnc`, `pikvm`, `openstack`, `oci` or `command`. See
+- `type` is required: `vnc`, `rdp`, `pikvm`, `openstack`, `oci` or `command`. See
   [providers.md](providers.md).
 - `[defaults]` takes every setting except `type`. A default applies to each
   console that does not set it and whose type takes it (`cloud` above does
@@ -57,17 +57,46 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 | `description` | Shown by `console ls` and the picker | |
 | `views` | The views offered, the first is opened by default | per type |
 | `read_only` | Never send keyboard or mouse input | `false` |
+| `start_command` | Run before opening a console session | |
+| `stop_command` | Run after the session ends or startup fails | |
 
 The views of each type:
 
 | Type | Views | Default |
 | --- | --- | --- |
 | `vnc`, `pikvm` | `vnc` | `["vnc"]` |
+| `rdp` | `rdp` | `["rdp"]` |
 | `openstack` | `auto`, `serial`, `log`, `vnc` | `["auto", "vnc"]` |
 | `oci` | `serial`, `vnc` | `["serial", "vnc"]` |
 | `command` | `serial` | `["serial"]` |
 
 `auto` is the serial console, or the console log when the server has none.
+
+### Lifecycle commands
+
+The commands run locally with `sh -c` and no terminal input or output.
+The start command must finish successfully before the view opens. If it
+fails, the stop command still runs so it can undo partial setup. Switching
+views with F6 keeps the same session. The stop command also runs when a
+session returns an error. Terminating the console process can prevent
+cleanup. Keep credentials in files or credential helpers.
+
+This SSH forward uses a dedicated control socket in an existing private
+`~/.ssh` directory. Open this entry once at a time because sessions share
+the local port and control socket.
+
+```toml
+[consoles.workstation]
+type = "rdp"
+host = "127.0.0.1"
+port = 13389
+username = "operator"
+start_command = 'ssh -fNM -S ~/.ssh/console-workstation -o BatchMode=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:13389:workstation.example.com:3389 jump.example.com'
+stop_command = 'if ssh -S ~/.ssh/console-workstation -O check jump.example.com; then ssh -S ~/.ssh/console-workstation -O exit jump.example.com; fi'
+```
+
+For a PiKVM, point the hooks at local power-control scripts. Have the
+start script wait for the PiKVM to become reachable before returning.
 
 ### Graphical consoles (`vnc`, and the `vnc` view of `openstack` and `oci`)
 
@@ -98,6 +127,17 @@ never shows up in an error.
 RFB is not encrypted and its password authentication is weak, so the host
 has to resolve to a loopback address (an SSH tunnel, a local proxy) unless
 `allow_remote` is set. The viewer marks such a connection `UNENCRYPTED`.
+
+### `rdp`
+
+| Setting | | Default |
+| --- | --- | --- |
+| `host` | A host name or an IP address | required |
+| `port` | RDP port | `3389` |
+| `username` | Account name | prompted by FreeRDP |
+
+FreeRDP prompts for the password. See [the RDP provider](providers.md#rdp)
+for client requirements and read-only limitations.
 
 ### `pikvm`
 

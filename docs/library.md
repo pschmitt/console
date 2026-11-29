@@ -35,6 +35,7 @@ let config = Config::load(None)?;
 let console = config.console("web-1")?;
 match &console.view(None)?.target {
     Target::Vnc(endpoint) => { /* show it in a Viewer */ }
+    Target::Rdp(endpoint) => { /* open it with FreeRDP */ }
     Target::OpenstackSerial { console: os, mode } => {
         console_core::serial::run_openstack(os, *mode, console.read_only)?;
     }
@@ -47,7 +48,9 @@ match &console.view(None)?.target {
 
 `config::Entry` is one entry as written; `Entry::resolve` checks it.
 A tool that keeps its own configuration can store entries of the same
-shape (TOML or JSON) and resolve them the same way.
+shape (TOML or JSON) and resolve them the same way. Resolution only reads
+the lifecycle command settings. The CLI runs the commands around its own
+sessions.
 
 ## Embedding the viewer
 

@@ -15,6 +15,15 @@ stops pointing at this machine is refused rather than followed.
 
 Needs: nothing.
 
+## `rdp`
+
+Opens a separate FreeRDP window and waits for it to close. FreeRDP
+handles server certificate verification and prompts for credentials.
+RDP requires an interactive session and does not support `--read-only`.
+
+Install FreeRDP’s X11 client (`xfreerdp` or `xfreerdp3` on `PATH`) and use
+an X11 or Xwayland display. On Nix, add `pkgs.freerdp` to your packages.
+
 ## `pikvm`
 
 Connects to kvmd over HTTPS for video and keyboard and mouse input. For a

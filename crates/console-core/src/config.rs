@@ -52,6 +52,8 @@ const MAX_CONFIG: u64 = 4 << 20;
 pub enum Kind {
     /// A host and port that speak RFB.
     Vnc,
+    /// A Remote Desktop Protocol server.
+    Rdp,
     /// A PiKVM video and HID session.
     Pikvm,
     /// An OpenStack server: its serial console, console log or noVNC console.
@@ -67,6 +69,7 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vnc => "vnc",
+            Self::Rdp => "rdp",
             Self::Pikvm => "pikvm",
             Self::Openstack => "openstack",
             Self::Oci => "oci",
@@ -77,6 +80,7 @@ impl Kind {
     fn default_views(self) -> &'static [ViewKind] {
         match self {
             Self::Vnc | Self::Pikvm => &[ViewKind::Vnc],
+            Self::Rdp => &[ViewKind::Rdp],
             Self::Openstack => &[ViewKind::Auto, ViewKind::Vnc],
             Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
             Self::Command => &[ViewKind::Serial],
@@ -86,6 +90,7 @@ impl Kind {
     fn views(self) -> &'static [ViewKind] {
         match self {
             Self::Vnc | Self::Pikvm => &[ViewKind::Vnc],
+            Self::Rdp => &[ViewKind::Rdp],
             Self::Openstack => &[
                 ViewKind::Auto,
                 ViewKind::Serial,
@@ -104,11 +109,14 @@ impl std::str::FromStr for Kind {
     fn from_str(s: &str) -> Result<Self> {
         Ok(match s {
             "vnc" => Self::Vnc,
+            "rdp" => Self::Rdp,
             "pikvm" => Self::Pikvm,
             "openstack" => Self::Openstack,
             "oci" => Self::Oci,
             "command" => Self::Command,
-            _ => bail!("unknown console type \"{s}\": use vnc, pikvm, openstack, oci or command"),
+            _ => bail!(
+                "unknown console type \"{s}\": use vnc, rdp, pikvm, openstack, oci or command"
+            ),
         })
     }
 }
@@ -119,6 +127,8 @@ impl std::str::FromStr for Kind {
 pub enum ViewKind {
     /// The graphical console.
     Vnc,
+    /// A Remote Desktop Protocol server.
+    Rdp,
     /// The serial console (for a command: its terminal).
     Serial,
     /// OpenStack's console log, polled.
@@ -131,6 +141,7 @@ impl ViewKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vnc => "vnc",
+            Self::Rdp => "rdp",
             Self::Serial => "serial",
             Self::Log => "log",
             Self::Auto => "auto",
@@ -139,7 +150,7 @@ impl ViewKind {
 
     /// Shows pictures, not text.
     pub fn graphical(self) -> bool {
-        self == Self::Vnc
+        matches!(self, Self::Vnc | Self::Rdp)
     }
 }
 
@@ -149,10 +160,11 @@ impl std::str::FromStr for ViewKind {
     fn from_str(s: &str) -> Result<Self> {
         Ok(match s {
             "vnc" | "graphical" => Self::Vnc,
+            "rdp" => Self::Rdp,
             "serial" => Self::Serial,
             "log" => Self::Log,
             "auto" => Self::Auto,
-            _ => bail!("unknown view \"{s}\": use vnc, serial, log or auto"),
+            _ => bail!("unknown view \"{s}\": use vnc, rdp, serial, log or auto"),
         })
     }
 }
@@ -171,7 +183,10 @@ pub struct Entry {
     /// Never send keyboard or mouse input.
     pub read_only: Option<bool>,
 
-    // Direct VNC.
+    pub start_command: Option<String>,
+    pub stop_command: Option<String>,
+
+    // Direct VNC and RDP.
     pub host: Option<String>,
     pub port: Option<u32>,
     /// Accept a host that is not on loopback (RFB is not encrypted).
@@ -224,14 +239,16 @@ macro_rules! entry_fields {
             description: None,
             views: None,
             read_only: None,
-            host: Some(&[Kind::Vnc]),
-            port: Some(&[Kind::Vnc]),
+            start_command: None,
+            stop_command: None,
+            host: Some(&[Kind::Vnc, Kind::Rdp]),
+            port: Some(&[Kind::Vnc, Kind::Rdp]),
             allow_remote: Some(&[Kind::Vnc]),
             url: Some(&[Kind::Pikvm]),
             tls_fingerprint: Some(&[Kind::Pikvm]),
             switch_output: Some(&[Kind::Pikvm]),
             switch_input: Some(&[Kind::Pikvm]),
-            username: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            username: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             password_file: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             password_command: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             view_only: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
@@ -316,7 +333,7 @@ impl Entry {
     pub fn resolve(&self, name: &str, defaults: &Entry) -> Result<Console> {
         let kind = self
             .kind
-            .context("\"type\" is missing (vnc, pikvm, openstack, oci or command)")?;
+            .context("\"type\" is missing (vnc, rdp, pikvm, openstack, oci or command)")?;
         let foreign = self.foreign_fields(kind);
         if !foreign.is_empty() {
             bail!(
@@ -326,6 +343,17 @@ impl Entry {
             );
         }
         let e = self.clone().with_defaults(&defaults.clone().only_for(kind));
+        for (field, command) in [
+            ("start_command", &e.start_command),
+            ("stop_command", &e.stop_command),
+        ] {
+            if command
+                .as_ref()
+                .is_some_and(|command| command.trim().is_empty())
+            {
+                bail!("{field} must not be empty");
+            }
+        }
         let read_only = e.read_only.unwrap_or(false);
         let views = match &e.views {
             Some(v) if v.is_empty() => bail!("views must not be empty"),
@@ -342,6 +370,7 @@ impl Entry {
         let mut out = Vec::new();
         for view in views {
             let target = match (kind, view) {
+                (Kind::Rdp, _) => Target::Rdp(e.rdp_endpoint()?),
                 (Kind::Vnc | Kind::Pikvm, _) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
                 (_, ViewKind::Vnc) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
                 (Kind::Openstack, mode) => Target::OpenstackSerial {
@@ -368,6 +397,8 @@ impl Entry {
             kind,
             description: e.description.clone(),
             read_only,
+            start_command: e.start_command,
+            stop_command: e.stop_command,
             views: out,
         })
     }
@@ -403,6 +434,25 @@ impl Entry {
             compartment_id: self.compartment_id.clone(),
             keep: self.keep.unwrap_or(false),
             keep_others: self.close_others == Some(false),
+        })
+    }
+
+    fn rdp_endpoint(&self) -> Result<RdpEndpoint> {
+        let host = self.host.clone().context("host is missing")?;
+        if !endpoint::valid_host(&host) {
+            bail!("host must be a host name or an IP address, not a URL");
+        }
+        let port = match self.port {
+            None => 3389,
+            Some(n) => u16::try_from(n)
+                .ok()
+                .filter(|n| *n != 0)
+                .context("port must be between 1 and 65535")?,
+        };
+        Ok(RdpEndpoint {
+            host,
+            port,
+            username: self.username.clone(),
         })
     }
 
@@ -452,7 +502,7 @@ impl Entry {
             }
             Kind::Openstack => VncSource::OpenStack(self.openstack(name)?),
             Kind::Oci => VncSource::Oci(self.oci(name)?),
-            Kind::Command => bail!("a command console has no graphical view"),
+            Kind::Command | Kind::Rdp => bail!("this console has no VNC view"),
         };
         Ok(VncEndpoint {
             source,
@@ -552,11 +602,21 @@ fn expand(path: &str) -> String {
     endpoint::expand_tilde(path).to_string_lossy().into_owned()
 }
 
+/// The address and optional login name of an RDP server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RdpEndpoint {
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+}
+
 /// What a view connects to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// A graphical console, shown by the built-in viewer.
     Vnc(VncEndpoint),
+    /// A desktop opened by an external RDP client.
+    Rdp(RdpEndpoint),
     /// The serial console or console log of an OpenStack server.
     OpenstackSerial {
         console: OpenStackConsole,
@@ -570,7 +630,7 @@ pub enum Target {
 
 impl Target {
     pub fn graphical(&self) -> bool {
-        matches!(self, Self::Vnc(_))
+        matches!(self, Self::Vnc(_) | Self::Rdp(_))
     }
 }
 
@@ -588,6 +648,8 @@ pub struct Console {
     pub kind: Kind,
     pub description: Option<String>,
     pub read_only: bool,
+    pub start_command: Option<String>,
+    pub stop_command: Option<String>,
     /// At least one; the first is the default.
     pub views: Vec<View>,
 }

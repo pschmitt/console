@@ -14,7 +14,7 @@ use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
 use clap_complete::env::{Bash, EnvCompleter, Zsh};
 use console_core::config::{Config, Console, Kind, ViewKind};
 
-/// Open remote consoles: VNC endpoints, the serial, log and graphical
+/// Open remote consoles: VNC and RDP endpoints, the serial, log and graphical
 /// consoles of OpenStack servers and OCI instances, and any command that
 /// runs on a terminal.
 ///
@@ -53,7 +53,8 @@ enum Cmd {
 struct OpenArgs {
     /// A console of the configuration; with --type, the host, server,
     /// instance or command; or a URI: vnc://[USER@]HOST[:PORT],
-    /// openstack://SERVER?cloud=NAME, oci://INSTANCE?profile=NAME
+    /// rdp://[USER@]HOST[:PORT], openstack://SERVER?cloud=NAME,
+    /// oci://INSTANCE?profile=NAME
     #[arg(add = ArgValueCompleter::new(complete_names))]
     target: Option<String>,
     /// Never send keyboard or mouse input
@@ -65,7 +66,7 @@ struct OpenArgs {
     /// Open TARGET without a configuration entry, as this type of console
     #[arg(short = 't', long = "type", value_parser = parse_kind)]
     kind: Option<Kind>,
-    /// The VNC port (ad-hoc VNC consoles)
+    /// The VNC or RDP port
     #[arg(long)]
     port: Option<u16>,
     /// Accept an unencrypted VNC connection to a host that is not on
@@ -227,11 +228,7 @@ fn completions(shell: Shell) -> Result<()> {
 fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
     let console = resolve(config, args)?;
     let view = console.view(args.view)?.clone();
-    if view.target.graphical() {
-        tui::show(&console, &view)
-    } else {
-        run::text(&console, &view)
-    }
+    run::session(&console, &view, || tui::show(&console, &view))
 }
 
 fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {

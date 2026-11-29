@@ -19,12 +19,13 @@ A target is one of:
 - **The name of a console** in the [configuration](configuration.md).
 - **A URI**, for a console that is not configured:
   - `vnc://[USER@]HOST[:PORT]`
+  - `rdp://[USER@]HOST[:PORT]`
   - `openstack://SERVER?cloud=NAME`
   - `oci://INSTANCE?profile=NAME`
 
   Query parameters are settings of the configuration
   (`?views=["log"]&cloud=prod`). A password in the URI is refused.
-- **Anything, with `--type`**: the host (`vnc`), server (`openstack`),
+- **Anything, with `--type`**: the host (`vnc`, `rdp`), server (`openstack`),
   instance (`oci`), HTTPS origin (`pikvm`) or command (`command`).
 
 Bash and Zsh completions offer valid configured console names.
@@ -37,9 +38,9 @@ A console named like a subcommand (`ls`) is opened with `console open ls`.
 | --- | --- |
 | `-c, --config FILE` | Use FILE instead of the system's and the user's configuration (also `$CONSOLE_CONFIG`) |
 | `-r, --read-only` | Never send keyboard or mouse input |
-| `-v, --view VIEW` | `vnc`, `serial`, `log` or `auto` (default: the console's first view) |
+| `-v, --view VIEW` | `vnc`, `rdp`, `serial`, `log` or `auto` (default: the console's first view) |
 | `-t, --type TYPE` | Open TARGET as an ad-hoc console of this type |
-| `--port PORT` | The VNC port |
+| `--port PORT` | The VNC or RDP port |
 | `--allow-remote` | Accept an unencrypted VNC connection to a host that is not on loopback |
 | `-u, --username NAME` | User name, for the consoles that take one |
 | `-p, --password PASSWORD` | The password itself (also `$CONSOLE_PASSWORD`) |
