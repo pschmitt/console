@@ -25,7 +25,9 @@ A target is one of:
   Query parameters are settings of the configuration
   (`?views=["log"]&cloud=prod`). A password in the URI is refused.
 - **Anything, with `--type`**: the host (`vnc`), server (`openstack`),
-  instance (`oci`) or command (`command`).
+  instance (`oci`), HTTPS origin (`pikvm`) or command (`command`).
+
+Bash and Zsh completions offer valid configured console names.
 
 A console named like a subcommand (`ls`) is opened with `console open ls`.
 
@@ -67,7 +69,7 @@ Serial consoles, console logs and commands run in the current terminal.
   sent except the detach key. The `auto` view falls back to the console
   log when the server has no serial console.
 - **OCI**: an SSH session; `~.` disconnects. It cannot be opened read-only.
-- **Command**: runs with `sh -c` until it exits.
+- **Command**: runs with `sh -c` until it exits. It cannot be opened read-only because the command controls the terminal.
 
 ## The graphical viewer
 

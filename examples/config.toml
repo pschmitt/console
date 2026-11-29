@@ -37,3 +37,8 @@ read_only = true
 [consoles.bmc-3]
 type = "command"
 command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
+
+[consoles.kvm]
+type = "pikvm"
+url = "https://kvm.example.com"
+password_command = "rbw get example-kvm"

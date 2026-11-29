@@ -40,7 +40,7 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 
 - `[consoles.NAME]` is one console. A name is letters, digits and
   `. _ - @ +`, and does not start with `-`.
-- `type` is required: `vnc`, `openstack`, `oci` or `command`. See
+- `type` is required: `vnc`, `pikvm`, `openstack`, `oci` or `command`. See
   [providers.md](providers.md).
 - `[defaults]` takes every setting except `type`. A default applies to each
   console that does not set it and whose type takes it (`cloud` above does
@@ -62,7 +62,7 @@ The views of each type:
 
 | Type | Views | Default |
 | --- | --- | --- |
-| `vnc` | `vnc` | `["vnc"]` |
+| `vnc`, `pikvm` | `vnc` | `["vnc"]` |
 | `openstack` | `auto`, `serial`, `log`, `vnc` | `["auto", "vnc"]` |
 | `oci` | `serial`, `vnc` | `["serial", "vnc"]` |
 | `command` | `serial` | `["serial"]` |
@@ -98,6 +98,19 @@ never shows up in an error.
 RFB is not encrypted and its password authentication is weak, so the host
 has to resolve to a loopback address (an SSH tunnel, a local proxy) unless
 `allow_remote` is set. The viewer marks such a connection `UNENCRYPTED`.
+
+### `pikvm`
+
+| Setting | |
+| --- | --- |
+| `url` | HTTPS origin, optionally with a port |
+| `username` | kvmd username, defaults to `admin` |
+| `password_file`, `password_command` | Exactly one password source is required |
+| `tls_fingerprint` | SHA-256 fingerprint of the DER leaf certificate, 64 hex digits with optional colons |
+| `ca_file` | Extra PEM CA certificates. Mutually exclusive with `tls_fingerprint` |
+| `switch_output`, `switch_input` | Optional pair of kvmd GPIO channels for selecting a KVM switch port and confirming its selection |
+
+PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd.
 
 ### `openstack`
 

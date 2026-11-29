@@ -16,3 +16,6 @@
 - `CONSOLE_GRAPHICS` replaces `LUKS_SSH_UNLOCK_GRAPHICS`, which still
   works.
 - NixOS and Home Manager modules (`programs.console`).
+- PiKVM video and HID over HTTPS, including optional GPIO switch selection.
+- New OCI connections use the `console` tag. The supervisor still recognizes connections bearing the legacy tag.
+- Bash and Zsh complete configured console names.

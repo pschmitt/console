@@ -15,6 +15,17 @@ stops pointing at this machine is refused rather than followed.
 
 Needs: nothing.
 
+## `pikvm`
+
+Connects to kvmd over HTTPS for video and keyboard and mouse input. For a
+self-signed installation, configure the certificate fingerprint or the
+CA certificate. If a KVM switch is configured, console selects the port
+and waits for the matching GPIO indicator before showing video. Opening the
+view can select the configured port even in read-only mode.
+
+Needs: a kvmd account with access to video and, when configured, the
+switch GPIO channels.
+
 ## `openstack`
 
 A Nova server's consoles:

@@ -567,7 +567,7 @@ fn is_ocid_text(s: &str) -> bool {
 /// It creates the connection, tagged with a nonce, and prints `id OCID`. Then
 /// it waits for a line or EOF on stdin: that is the end of the session, or of
 /// its owner (a closed pipe is also what a killed parent leaves behind). It
-/// then deletes the connection (unless LSU_KEEP is 1), printing `deleted`,
+/// then deletes the connection (unless CONSOLE_OCI_KEEP is 1), printing `deleted`,
 /// `delete-failed N` or `kept`.
 ///
 /// When the create request fails or its answer cannot be read, the request may
@@ -586,7 +586,7 @@ if command -v timeout >/dev/null 2>&1; then
   tc='timeout -k 5 90'
   to='timeout -k 5 60'
 fi
-tag="{\"luks-ssh-unlock\":\"$LSU_NONCE\"}"
+tag="{\"console\":\"$CONSOLE_OCI_NONCE\"}"
 
 valid_id() {
   case $1 in
@@ -600,57 +600,57 @@ valid_id() {
 }
 
 find_ours() {
-  if [ -n "$LSU_COMPARTMENT" ]; then
-    set -- "$@" "--compartment-id=$LSU_COMPARTMENT"
+  if [ -n "$CONSOLE_OCI_COMPARTMENT" ]; then
+    set -- "$@" "--compartment-id=$CONSOLE_OCI_COMPARTMENT"
   fi
   found=$($to "$@" compute instance-console-connection list \
-    "--instance-id=$LSU_INSTANCE" --all \
-    --query "data[?\"freeform-tags\".\"luks-ssh-unlock\"=='$LSU_NONCE'].id | [0]" \
+    "--instance-id=$CONSOLE_OCI_INSTANCE" --all \
+    --query "data[?\"freeform-tags\".\"console\"=='$CONSOLE_OCI_NONCE'].id | [0]" \
     --raw-output </dev/null 2>/dev/null)
   if valid_id "$found"; then
     printf '%s\n' "$found"
   fi
 }
 
-# Console connections of the instance that are ACTIVE and not LSU's: someone
+# Console connections of the instance that are ACTIVE and not console's: someone
 # else's session, or a leftover. OCI allows one connection per instance.
 foreign() {
-  if [ -n "$LSU_COMPARTMENT" ]; then
-    set -- "$@" "--compartment-id=$LSU_COMPARTMENT"
+  if [ -n "$CONSOLE_OCI_COMPARTMENT" ]; then
+    set -- "$@" "--compartment-id=$CONSOLE_OCI_COMPARTMENT"
   fi
   $to "$@" compute instance-console-connection list \
-    "--instance-id=$LSU_INSTANCE" --all \
-    --query "length(data[?\"lifecycle-state\"=='ACTIVE' && \"freeform-tags\".\"luks-ssh-unlock\"==null])" \
+    "--instance-id=$CONSOLE_OCI_INSTANCE" --all \
+    --query "length(data[?\"lifecycle-state\"=='ACTIVE' && \"freeform-tags\".\"console\"==null && \"freeform-tags\".\"luks-ssh-unlock\"==null])" \
     --raw-output </dev/null 2>/dev/null
 }
 
 # The instance's ACTIVE console connections, whoever made them (before this
-# helper's own exists): the ones to close when LSU_CLOSE_OTHERS is 1.
+# helper's own exists): the ones to close when CONSOLE_OCI_CLOSE_OTHERS is 1.
 others() {
-  if [ -n "$LSU_COMPARTMENT" ]; then
-    set -- "$@" "--compartment-id=$LSU_COMPARTMENT"
+  if [ -n "$CONSOLE_OCI_COMPARTMENT" ]; then
+    set -- "$@" "--compartment-id=$CONSOLE_OCI_COMPARTMENT"
   fi
   $to "$@" compute instance-console-connection list \
-    "--instance-id=$LSU_INSTANCE" --all \
+    "--instance-id=$CONSOLE_OCI_INSTANCE" --all \
     --query "data[?\"lifecycle-state\"=='ACTIVE'].id | join(' ', @)" \
     --raw-output </dev/null 2>/dev/null
 }
 
-# A connection that is still there (another session's, a leftover, or LSU's
+# A connection that is still there (another session's, a leftover, or console's
 # own closing after a view switch) makes OCI refuse a new one with 409. Close
-# the others (LSU_CLOSE_OTHERS) or wait for them to go.
+# the others (CONSOLE_OCI_CLOSE_OTHERS) or wait for them to go.
 waited=0
 closed=
 while :; do
   out=$($tc "$@" --no-retry compute instance-console-connection create \
-    "--instance-id=$LSU_INSTANCE" "--ssh-public-key-file=$LSU_PUBKEY" \
+    "--instance-id=$CONSOLE_OCI_INSTANCE" "--ssh-public-key-file=$CONSOLE_OCI_PUBKEY" \
     "--freeform-tags=$tag" --query data.id --raw-output </dev/null 2>&1)
   rc=$?
   case $out in
     *"already exists or has not been terminated"*) ;;
     *) break ;;
   esac
-  if [ "$LSU_CLOSE_OTHERS" = 1 ]; then
+  if [ "$CONSOLE_OCI_CLOSE_OTHERS" = 1 ]; then
     if [ "$closed" != 1 ]; then
       closed=1
       printf 'closing\n' 2>/dev/null
@@ -668,7 +668,7 @@ while :; do
       exit 1
     fi
   fi
-  if [ "$waited" -ge "${LSU_CONFLICT_WAIT:-60}" ]; then
+  if [ "$waited" -ge "${CONSOLE_OCI_CONFLICT_WAIT:-60}" ]; then
     printf 'busy\n' 2>/dev/null
     exit 1
   fi
@@ -693,7 +693,7 @@ fi
 printf 'id %s\n' "$id" 2>/dev/null
 
 read -r _line
-if [ "$LSU_KEEP" = 1 ]; then
+if [ "$CONSOLE_OCI_KEEP" = 1 ]; then
   printf 'kept\n' 2>/dev/null
   exit 0
 fi
@@ -788,17 +788,20 @@ impl Supervisor {
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
             .arg(SUPERVISOR)
-            .arg("luks-ssh-unlock-oci")
+            .arg("console-oci")
             .args(cli.prefix())
-            .env("LSU_INSTANCE", &target.id)
-            .env("LSU_PUBKEY", pubkey)
-            .env("LSU_NONCE", &nonce)
+            .env("CONSOLE_OCI_INSTANCE", &target.id)
+            .env("CONSOLE_OCI_PUBKEY", pubkey)
+            .env("CONSOLE_OCI_NONCE", &nonce)
             .env(
-                "LSU_COMPARTMENT",
+                "CONSOLE_OCI_COMPARTMENT",
                 target.compartment.as_deref().unwrap_or(""),
             )
-            .env("LSU_KEEP", if keep { "1" } else { "0" })
-            .env("LSU_CLOSE_OTHERS", if keep_others { "0" } else { "1" })
+            .env("CONSOLE_OCI_KEEP", if keep { "1" } else { "0" })
+            .env(
+                "CONSOLE_OCI_CLOSE_OTHERS",
+                if keep_others { "0" } else { "1" },
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1618,8 +1621,10 @@ echo "$*" >> '{d}/oci.log'
 case "$*" in
   *"instance-console-connection list"*)
     case "$*" in *"join("*) cat '{d}/others' 2>/dev/null; exit 0 ;; esac
-    case "$*" in *"--query"*"luks-ssh-unlock"*) ;; *) exit 97 ;; esac
-    case "$*" in *"length("*) cat '{d}/foreign' 2>/dev/null || echo 0; exit 0 ;; esac
+    case "$*" in *"--query"*"console"*) ;; *) exit 97 ;; esac
+    case "$*" in *"length("*)
+      case "$*" in *"luks-ssh-unlock"*) ;; *) exit 98 ;; esac
+      cat '{d}/foreign' 2>/dev/null || echo 0; exit 0 ;; esac
     if [ -f '{d}/list_result' ]; then cat '{d}/list_result'; fi
     exit 0 ;;
   *"instance-console-connection create"*)
@@ -1675,7 +1680,7 @@ esac
             .iter()
             .find(|l| l.contains("instance-console-connection create"))
             .expect("no create call");
-        let (_, rest) = create.split_once(r#"{"luks-ssh-unlock":""#).unwrap();
+        let (_, rest) = create.split_once(r#"{"console":""#).unwrap();
         rest.split_once('"').unwrap().0.to_string()
     }
 
@@ -1700,7 +1705,7 @@ esac
             "--ssh-public-key-file={}",
             fx.path("id_rsa.pub").display()
         )));
-        assert!(log[1].contains("--freeform-tags={\"luks-ssh-unlock\":"));
+        assert!(log[1].contains("--freeform-tags={\"console\":"));
         assert!(!log[1].contains("--wait-for-state"));
         assert!(log[2].contains(&format!(
             "instance-console-connection get --instance-console-connection-id={CONN}"

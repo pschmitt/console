@@ -12,7 +12,14 @@ use crate::OpenArgs;
 pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console> {
     let mut overrides = settings(&args.options)?;
     let (name, base) = if let Some(kind) = args.kind {
-        (target.to_string(), entry_for(kind, target)?)
+        (
+            if kind == Kind::Pikvm {
+                "PiKVM".into()
+            } else {
+                target.into()
+            },
+            entry_for(kind, target)?,
+        )
     } else if target.contains("://") {
         from_uri(target, &mut overrides)?
     } else {
@@ -34,6 +41,9 @@ pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console
     }
     if args.username.is_some() {
         overrides.username.clone_from(&args.username);
+    }
+    if base.kind == Some(Kind::Pikvm) && args.password.is_some() {
+        bail!("a PiKVM needs --password-file or --password-command");
     }
     let mut base = base;
     // A password given here replaces the configured one, of whatever kind.
@@ -74,6 +84,7 @@ fn entry_for(kind: Kind, target: &str) -> Result<Entry> {
         ..Entry::default()
     };
     match kind {
+        Kind::Pikvm => e.url = Some(target.to_string()),
         Kind::Vnc => e.host = Some(target.to_string()),
         Kind::Openstack => e.server = Some(target.to_string()),
         Kind::Oci => e.instance = Some(target.to_string()),
@@ -87,6 +98,9 @@ fn entry_for(kind: Kind, target: &str) -> Result<Entry> {
 fn from_uri(uri: &str, overrides: &mut Entry) -> Result<(String, Entry)> {
     let url = url::Url::parse(uri).context("invalid console URI")?;
     let kind: Kind = url.scheme().parse()?;
+    if kind == Kind::Pikvm {
+        bail!("use --type pikvm with an HTTPS origin");
+    }
     if kind == Kind::Command {
         bail!("a command cannot be given as a URI: use --type command");
     }

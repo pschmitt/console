@@ -16,6 +16,7 @@ pub mod config;
 pub mod endpoint;
 pub mod oci;
 pub mod openstack;
+pub mod pikvm;
 pub mod progress;
 pub mod serial;
 pub mod util;

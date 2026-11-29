@@ -1163,7 +1163,7 @@ mod tests {
     fn the_tunnel_command_is_rebuilt_from_validated_parts() {
         let console = parse(&good()).unwrap();
         let key = Path::new("/home/u/.ssh/id rsa");
-        let sock = Path::new("/run/user/1000/lsu-vnc-abc123/vnc.sock");
+        let sock = Path::new("/run/user/1000/console-vnc-abc123/vnc.sock");
         let args: Vec<String> = tunnel_args(&console, "/usr/bin/ssh", key, sock)
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1206,7 +1206,7 @@ mod tests {
             "-o",
             proxy.as_str(),
             "-L",
-            &format!("/run/user/1000/lsu-vnc-abc123/vnc.sock:{INST}:5900"),
+            &format!("/run/user/1000/console-vnc-abc123/vnc.sock:{INST}:5900"),
             INST,
         ]
         .iter()
@@ -1220,7 +1220,7 @@ mod tests {
         assert!(!args.iter().any(|a| a.to_string_lossy().contains(" -p ")));
     }
 
-    const SOCK: &str = "/run/user/1000/lsu-vnc-abc123/vnc.sock";
+    const SOCK: &str = "/run/user/1000/console-vnc-abc123/vnc.sock";
 
     /// A `/proc/net/unix` of ROWS: (path, flags, type, state, inode).
     fn table(rows: &[(&str, u32, u32, u32, u64)]) -> String {
@@ -1438,12 +1438,12 @@ mod tests {
     fn fake_listener() {
         use std::io::Write;
         use std::os::unix::net::UnixListener;
-        let Ok(path) = std::env::var("LSU_FAKE_LISTEN_SOCKET") else {
+        let Ok(path) = std::env::var("CONSOLE_FAKE_LISTEN_SOCKET") else {
             return;
         };
         match UnixListener::bind(&path) {
             Ok(l) => {
-                if std::env::var_os("LSU_FAKE_REPLACE").is_some() {
+                if std::env::var_os("CONSOLE_FAKE_REPLACE").is_some() {
                     // Someone swaps the socket for a plain file.
                     fs::remove_file(&path).unwrap();
                     fs::write(&path, "x").unwrap();
@@ -1475,7 +1475,7 @@ echo call >> '{d}/ssh.calls'
 for a in "$@"; do case "$a" in /*:*:5900) spec=$a ;; esac; done
 socket=${{spec%%:*}}
 {prelude}
-LSU_FAKE_LISTEN_SOCKET="$socket" {env} exec '{exe}' --exact \
+CONSOLE_FAKE_LISTEN_SOCKET="$socket" {env} exec '{exe}' --exact \
   oci::vnc::tests::fake_listener --test-threads=1 --nocapture
 "#,
             exe = exe.display()
@@ -1649,7 +1649,7 @@ LSU_FAKE_LISTEN_SOCKET="$socket" {env} exec '{exe}' --exact \
 
     #[test]
     fn a_socket_swapped_for_something_else_is_refused() {
-        let fx = vnc_fixture(&good(), |d| listening_ssh(d, "LSU_FAKE_REPLACE=1", ""));
+        let fx = vnc_fixture(&good(), |d| listening_ssh(d, "CONSOLE_FAKE_REPLACE=1", ""));
         let _lock = lock();
         let err = format!("{:#}", open(&vnc_opts(&fx), &Cancel::new()).unwrap_err());
         assert!(err.contains("not a private socket of ours"), "{err}");

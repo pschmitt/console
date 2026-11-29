@@ -10,7 +10,6 @@
 </p>
 
 <p align="center">
-  <a href="https://nixbot.brkn.lol/repos/github/pschmitt/console"><img src="https://nixbot.brkn.lol/repos/github/pschmitt/console/badge.svg?branch=main" alt="nixbot"></a>
   <a href="https://github.com/pschmitt/console/actions/workflows/test.yaml"><img src="https://github.com/pschmitt/console/actions/workflows/test.yaml/badge.svg" alt="test"></a>
   <a href="https://github.com/pschmitt/console/actions/workflows/lint.yaml"><img src="https://github.com/pschmitt/console/actions/workflows/lint.yaml/badge.svg" alt="lint"></a>
 </p>
@@ -35,6 +34,8 @@ no separate VNC window.
   the console log when there is no serial console, and the noVNC console.
 - **OCI**: the serial console over SSH and the graphical console through a
   private tunnel; the console connection is always deleted afterwards.
+- **PiKVM** brings kvmd video, keyboard and mouse into the same viewer. See
+  [docs/providers.md](docs/providers.md#pikvm).
 - **Read-only mode** for watching a console without sending a key.
 - **Ad-hoc consoles** from a URI (`vnc://`, `openstack://`, `oci://`) or
   `--type`, without a configuration entry. See [docs/usage.md](docs/usage.md).

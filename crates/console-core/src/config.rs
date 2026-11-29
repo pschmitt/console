@@ -52,6 +52,8 @@ const MAX_CONFIG: u64 = 4 << 20;
 pub enum Kind {
     /// A host and port that speak RFB.
     Vnc,
+    /// A PiKVM video and HID session.
+    Pikvm,
     /// An OpenStack server: its serial console, console log or noVNC console.
     Openstack,
     /// An OCI instance: its serial console or its graphical console.
@@ -65,6 +67,7 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vnc => "vnc",
+            Self::Pikvm => "pikvm",
             Self::Openstack => "openstack",
             Self::Oci => "oci",
             Self::Command => "command",
@@ -73,7 +76,7 @@ impl Kind {
 
     fn default_views(self) -> &'static [ViewKind] {
         match self {
-            Self::Vnc => &[ViewKind::Vnc],
+            Self::Vnc | Self::Pikvm => &[ViewKind::Vnc],
             Self::Openstack => &[ViewKind::Auto, ViewKind::Vnc],
             Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
             Self::Command => &[ViewKind::Serial],
@@ -82,7 +85,7 @@ impl Kind {
 
     fn views(self) -> &'static [ViewKind] {
         match self {
-            Self::Vnc => &[ViewKind::Vnc],
+            Self::Vnc | Self::Pikvm => &[ViewKind::Vnc],
             Self::Openstack => &[
                 ViewKind::Auto,
                 ViewKind::Serial,
@@ -101,10 +104,11 @@ impl std::str::FromStr for Kind {
     fn from_str(s: &str) -> Result<Self> {
         Ok(match s {
             "vnc" => Self::Vnc,
+            "pikvm" => Self::Pikvm,
             "openstack" => Self::Openstack,
             "oci" => Self::Oci,
             "command" => Self::Command,
-            _ => bail!("unknown console type \"{s}\": use vnc, openstack, oci or command"),
+            _ => bail!("unknown console type \"{s}\": use vnc, pikvm, openstack, oci or command"),
         })
     }
 }
@@ -173,6 +177,12 @@ pub struct Entry {
     /// Accept a host that is not on loopback (RFB is not encrypted).
     pub allow_remote: Option<bool>,
 
+    // PiKVM.
+    pub url: Option<String>,
+    pub tls_fingerprint: Option<String>,
+    pub switch_output: Option<String>,
+    pub switch_input: Option<String>,
+
     // Credentials.
     pub username: Option<String>,
     pub password_file: Option<String>,
@@ -217,18 +227,22 @@ macro_rules! entry_fields {
             host: Some(&[Kind::Vnc]),
             port: Some(&[Kind::Vnc]),
             allow_remote: Some(&[Kind::Vnc]),
-            username: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
-            password_file: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
-            password_command: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
-            view_only: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            url: Some(&[Kind::Pikvm]),
+            tls_fingerprint: Some(&[Kind::Pikvm]),
+            switch_output: Some(&[Kind::Pikvm]),
+            switch_input: Some(&[Kind::Pikvm]),
+            username: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            password_file: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            password_command: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            view_only: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             quality: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
             compression: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
             resize_remote: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
-            keymap: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            keymap: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             server: Some(&[Kind::Openstack]),
             cloud: Some(&[Kind::Openstack]),
             clouds_file: Some(&[Kind::Openstack]),
-            ca_file: Some(&[Kind::Openstack]),
+            ca_file: Some(&[Kind::Openstack, Kind::Pikvm]),
             allow_insecure: Some(&[Kind::Openstack]),
             openstack_bin: Some(&[Kind::Openstack]),
             instance: Some(&[Kind::Oci]),
@@ -302,7 +316,7 @@ impl Entry {
     pub fn resolve(&self, name: &str, defaults: &Entry) -> Result<Console> {
         let kind = self
             .kind
-            .context("\"type\" is missing (vnc, openstack, oci or command)")?;
+            .context("\"type\" is missing (vnc, pikvm, openstack, oci or command)")?;
         let foreign = self.foreign_fields(kind);
         if !foreign.is_empty() {
             bail!(
@@ -328,7 +342,7 @@ impl Entry {
         let mut out = Vec::new();
         for view in views {
             let target = match (kind, view) {
-                (Kind::Vnc, _) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
+                (Kind::Vnc | Kind::Pikvm, _) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
                 (_, ViewKind::Vnc) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
                 (Kind::Openstack, mode) => Target::OpenstackSerial {
                     console: e.openstack(name)?,
@@ -394,6 +408,7 @@ impl Entry {
 
     fn vnc_endpoint(&self, kind: Kind, name: &str, read_only: bool) -> Result<VncEndpoint> {
         endpoint::check_vnc_numbers(self.quality, self.compression)?;
+        let password = self.secret()?;
         let source = match kind {
             Kind::Vnc => {
                 let host = self
@@ -422,13 +437,26 @@ impl Entry {
                 }
                 VncSource::Direct(direct)
             }
+            Kind::Pikvm => {
+                if password.is_none() {
+                    bail!("a PiKVM needs password_file or password_command");
+                }
+                VncSource::PiKvm(pikvm_options(
+                    self.url.as_deref().context("url is missing")?,
+                    self.username.clone(),
+                    self.tls_fingerprint.clone(),
+                    self.ca_file.as_deref().map(expand),
+                    self.switch_output.clone(),
+                    self.switch_input.clone(),
+                )?)
+            }
             Kind::Openstack => VncSource::OpenStack(self.openstack(name)?),
             Kind::Oci => VncSource::Oci(self.oci(name)?),
             Kind::Command => bail!("a command console has no graphical view"),
         };
         Ok(VncEndpoint {
             source,
-            password: self.secret()?,
+            password,
             username: self.username.clone(),
             view_only: self.view_only.unwrap_or(false) || read_only,
             read_only,
@@ -438,6 +466,85 @@ impl Entry {
             keymap: endpoint::check_keymap(self.keymap.as_deref())?,
         })
     }
+}
+
+fn plain_name(what: &str, value: &str) -> Result<()> {
+    if value.is_empty()
+        || value.len() > 64
+        || !value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        bail!("{what} must be a plain name (letters, digits, '_', '-', '.')");
+    }
+    Ok(())
+}
+
+fn pikvm_options(
+    url: &str,
+    user: Option<String>,
+    fingerprint: Option<String>,
+    ca_file: Option<String>,
+    switch_output: Option<String>,
+    switch_input: Option<String>,
+) -> Result<crate::pikvm::Options> {
+    let parsed = url::Url::parse(url).context("url must be https://host[:port]")?;
+    if parsed.scheme() != "https" {
+        bail!("url must start with https:// (the PiKVM is only reached over TLS)");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!(
+            "url must not carry credentials (use username and password_file or password_command)"
+        );
+    }
+    if !matches!(parsed.path(), "" | "/") || parsed.query().is_some() || parsed.fragment().is_some()
+    {
+        bail!("url must be https://host[:port], without a path");
+    }
+    let host = match parsed.host() {
+        Some(url::Host::Domain(d)) => d.to_string(),
+        Some(url::Host::Ipv4(ip)) => ip.to_string(),
+        Some(url::Host::Ipv6(ip)) => ip.to_string(),
+        None => bail!("url has no host"),
+    };
+    let user = user.unwrap_or_else(|| "admin".into());
+    plain_name("username", &user)?;
+    let fingerprint = fingerprint
+        .map(|f| {
+            crate::pikvm::parse_fingerprint(&f).context(
+                "tls_fingerprint must be a SHA-256 fingerprint (64 hex digits, colons allowed)",
+            )
+        })
+        .transpose()?;
+    let ca_file = ca_file
+        .map(|v| {
+            let p = PathBuf::from(&v);
+            if v.is_empty() || v.contains('\0') || !p.is_absolute() {
+                bail!("ca_file must be an absolute path");
+            }
+            Ok(p)
+        })
+        .transpose()?;
+    if fingerprint.is_some() && ca_file.is_some() {
+        bail!("set tls_fingerprint or ca_file, not both");
+    }
+    let switch = match (switch_output, switch_input) {
+        (None, None) => None,
+        (Some(output), Some(input)) => {
+            plain_name("switch_output", &output)?;
+            plain_name("switch_input", &input)?;
+            Some(crate::pikvm::Switch { output, input })
+        }
+        _ => bail!("switch_output and switch_input go together"),
+    };
+    Ok(crate::pikvm::Options {
+        host,
+        port: parsed.port().unwrap_or(443),
+        user,
+        fingerprint,
+        ca_file,
+        switch,
+    })
 }
 
 /// A path setting with `~/` expanded (the checks want absolute paths).
@@ -809,7 +916,44 @@ cloud = "test"
         for name in c.names() {
             c.console(name).unwrap_or_else(|e| panic!("{name}: {e:#}"));
         }
-        assert_eq!(c.names().count(), 5);
+        assert_eq!(c.names().count(), 6);
+    }
+
+    #[test]
+    fn pikvm_checks_authentication_and_provider_specific_settings() {
+        let base = "[consoles.kvm]\ntype = \"pikvm\"\n";
+        let valid = r#"
+url = "https://kvm.example.com:8443"
+username = "operator"
+password_command = "false"
+switch_output = "server0_switch"
+switch_input = "server0_led"
+"#;
+        let c = resolve(&format!("{base}{valid}"), "kvm").unwrap();
+        let VncSource::PiKvm(options) = &vnc(&c).source else {
+            panic!("expected a PiKVM source");
+        };
+        assert_eq!(options.port, 8443);
+        assert_eq!(options.user, "operator");
+        assert_eq!(options.switch.as_ref().unwrap().input, "server0_led");
+        assert!(matches!(vnc(&c).password, Some(Secret::Command(_))));
+        for entry in [
+            valid.replace("https://", "http://"),
+            valid.replace("https://", "https://operator:fixture@"),
+            valid.replace("password_command", "description"),
+            valid.replace("switch_input", "description"),
+            format!("{valid}quality = 5\n"),
+        ] {
+            let err = resolve(&format!("{base}{entry}"), "kvm").unwrap_err();
+            assert!(!format!("{err:#}").contains("fixture"));
+        }
+        assert!(
+            resolve(
+                "[consoles.kvm]\ntype = \"vnc\"\nurl = \"https://kvm.example.com\"",
+                "kvm"
+            )
+            .is_err()
+        );
     }
 
     #[test]

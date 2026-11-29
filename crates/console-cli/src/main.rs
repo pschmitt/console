@@ -9,6 +9,9 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
+use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
+use clap_complete::env::{Bash, EnvCompleter, Zsh};
 use console_core::config::{Config, Console, Kind, ViewKind};
 
 /// Open remote consoles: VNC endpoints, the serial, log and graphical
@@ -51,6 +54,7 @@ struct OpenArgs {
     /// A console of the configuration; with --type, the host, server,
     /// instance or command; or a URI: vnc://[USER@]HOST[:PORT],
     /// openstack://SERVER?cloud=NAME, oci://INSTANCE?profile=NAME
+    #[arg(add = ArgValueCompleter::new(complete_names))]
     target: Option<String>,
     /// Never send keyboard or mouse input
     #[arg(short, long)]
@@ -113,21 +117,18 @@ fn parse_kind(s: &str) -> Result<Kind> {
 }
 
 fn main() -> ExitCode {
+    clap_complete::CompleteEnv::with_factory(Cli::command)
+        .var(COMPLETION_ENV)
+        .bin("console")
+        .completer("console")
+        .complete();
     let cli = Cli::parse();
     let config = cli.config.as_deref();
     let result = match cli.command {
         Some(Cmd::Open(args)) => open(config, &args),
         Some(Cmd::Ls(args)) => ls(config, &args),
         Some(Cmd::Tui(args)) => Config::load(config).and_then(|c| tui::pick(c, args.read_only)),
-        Some(Cmd::Completions { shell }) => {
-            clap_complete::generate(
-                shell,
-                &mut Cli::command(),
-                "console",
-                &mut std::io::stdout(),
-            );
-            Ok(0)
-        }
+        Some(Cmd::Completions { shell }) => completions(shell).map(|()| 0),
         None if cli.open.target.is_none() => {
             if cli.open.kind.is_some() {
                 Err(anyhow::anyhow!("--type needs a target"))
@@ -161,6 +162,66 @@ fn resolve(config_path: Option<&Path>, args: &OpenArgs) -> Result<Console> {
         Config::load(config_path)?
     };
     adhoc::resolve(&config, target, args)
+}
+
+const COMPLETION_ENV: &str = "CONSOLE_COMPLETE";
+
+fn complete_names(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = prefix.to_str() else {
+        return Vec::new();
+    };
+    let args = std::env::args_os().collect::<Vec<_>>();
+    let mut words = args.iter().skip_while(|arg| *arg != "--").skip(2);
+    let mut config = None;
+    while let Some(word) = words.next() {
+        if word == "--" {
+            break;
+        }
+        if word == "--config" || word == "-c" {
+            config = words.next().map(PathBuf::from);
+        } else if let Some(path) = word
+            .to_str()
+            .and_then(|word| word.strip_prefix("--config="))
+        {
+            config = Some(PathBuf::from(path));
+        }
+    }
+    let Ok(config) = Config::load(config.as_deref()) else {
+        return Vec::new();
+    };
+    config
+        .names()
+        .filter(|name| name.starts_with(prefix) && config.console(name).is_ok())
+        .map(CompletionCandidate::new)
+        .collect()
+}
+
+fn completions(shell: Shell) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    match shell {
+        Shell::Bash => {
+            Bash.write_registration(COMPLETION_ENV, "console", "console", "console", &mut out)?
+        }
+        Shell::Zsh => {
+            use std::io::Write;
+            let mut script = Vec::new();
+            Zsh.write_registration(COMPLETION_ENV, "console", "console", "console", &mut script)?;
+            let script = String::from_utf8(script)?;
+            // A completion loaded from fpath must complete this very invocation.
+            let registration = "compdef _clap_dynamic_completer_console console";
+            let body = script
+                .strip_suffix(registration)
+                .or_else(|| script.strip_suffix(&format!("{registration}\n")))
+                .context("unexpected Zsh completion registration")?;
+            out.write_all(body.as_bytes())?;
+            writeln!(
+                out,
+                "if [[ ${{funcstack[1]}} == _console ]]; then\n    _clap_dynamic_completer_console\nelse\n    {registration}\nfi"
+            )?;
+        }
+        _ => clap_complete::generate(shell, &mut Cli::command(), "console", &mut out),
+    }
+    Ok(())
 }
 
 fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {

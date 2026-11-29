@@ -602,6 +602,11 @@ impl Viewer {
         let _ = out.flush();
     }
 
+    /// Hide the image when the host application omits this pane from a frame.
+    pub fn hide_image(&mut self) {
+        self.area = None;
+    }
+
     /// The terminal layout changed. Virtual placements are discarded so the
     /// next frame starts with fresh Kitty ids at the new cell geometry. A
     /// direct placement stays up until its rescaled replacement is placed:
