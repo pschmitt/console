@@ -640,10 +640,11 @@ valid_id() {
 }
 
 find_ours() {
+  set -- "$@" compute instance-console-connection list
   if [ -n "$CONSOLE_OCI_COMPARTMENT" ]; then
     set -- "$@" "--compartment-id=$CONSOLE_OCI_COMPARTMENT"
   fi
-  found=$($to "$@" compute instance-console-connection list \
+  found=$($to "$@" \
     "--instance-id=$CONSOLE_OCI_INSTANCE" --all \
     --query "data[?\"freeform-tags\".\"console\"=='$CONSOLE_OCI_NONCE'].id | [0]" \
     --raw-output </dev/null 2>/dev/null)
@@ -654,10 +655,11 @@ find_ours() {
 
 # Connections that can be deleted. OCI may already be deleting the previous one.
 others() {
+  set -- "$@" compute instance-console-connection list
   if [ -n "$CONSOLE_OCI_COMPARTMENT" ]; then
     set -- "$@" "--compartment-id=$CONSOLE_OCI_COMPARTMENT"
   fi
-  $to "$@" compute instance-console-connection list \
+  $to "$@" \
     "--instance-id=$CONSOLE_OCI_INSTANCE" --all \
     --query "data[?\"lifecycle-state\"=='ACTIVE' || \"lifecycle-state\"=='FAILED'].id | join(' ', @)" \
     --raw-output </dev/null
@@ -1765,6 +1767,7 @@ mod tests {
                 r#"#!/bin/sh
 echo "$*" >> '{d}/oci.log'
 case "$*" in
+  *"--compartment-id="*"instance-console-connection list"*) exit 96 ;;
   *"instance-console-connection list"*)
     case "$*" in *"join("*) cat '{d}/others' 2>/dev/null; exit 0 ;; esac
     case "$*" in *"--query"*"console"*) ;; *) exit 97 ;; esac
