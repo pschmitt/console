@@ -670,7 +670,7 @@ impl Picker {
             let preferred = selected
                 .and_then(|i| self.rows[i].console.as_ref().ok())
                 .map_or(4, |c| {
-                    4 + c.views.len() as u16
+                    5 + c.views.len() as u16
                         + u16::from(c.description.is_some())
                         + u16::from(c.read_only)
                 });
@@ -792,12 +792,18 @@ impl Picker {
                     match &row.console {
                         Ok(c) => {
                             let available = inner.height.saturating_sub(c.views.len() as u16);
+                            let metadata_rows = 2 + u16::from(c.description.is_some());
                             let section_height = u16::from(available >= 3);
-                            let heading = (available - section_height)
-                                .min(2 + u16::from(c.description.is_some()));
+                            let section_gap = u16::from(
+                                section_height > 0
+                                    && available
+                                        > metadata_rows + section_height + u16::from(c.read_only),
+                            );
+                            let heading =
+                                (available - section_height - section_gap).min(metadata_rows);
                             let [header, section, views, footer] = Layout::vertical([
                                 Constraint::Length(heading),
-                                Constraint::Length(section_height),
+                                Constraint::Length(section_height + section_gap),
                                 Constraint::Length(c.views.len() as u16),
                                 Constraint::Min(0),
                             ])
@@ -830,7 +836,16 @@ impl Picker {
                                 ]));
                             }
                             f.render_widget(Paragraph::new(metadata), header);
-                            f.render_widget(Line::from("Available connections").bold(), section);
+                            if section_height > 0 {
+                                f.render_widget(
+                                    Line::from("Connections").bold(),
+                                    Rect {
+                                        y: section.y + section_gap,
+                                        height: section_height,
+                                        ..section
+                                    },
+                                );
+                            }
                             self.view_area = views;
                             self.view_offset = self.focused_view.map_or(0, |index| {
                                 (index + 1).saturating_sub(usize::from(views.height))
@@ -1394,7 +1409,12 @@ host = "10.9.9.9"
                 assert!(rendered.contains("Hosts"), "{rendered}");
                 assert!(rendered.contains("Details"), "{rendered}");
                 assert!(rendered.contains("the lab desktop"), "{rendered}");
-                assert!(rendered.contains("Available connections"), "{rendered}");
+                assert!(rendered.contains("Connections"), "{rendered}");
+                let blank = (picker.view_area.x, picker.view_area.y - 2);
+                assert_eq!(
+                    terminal.backend().buffer().cell(blank).unwrap().symbol(),
+                    " "
+                );
                 assert!(rendered.contains("• VNC"), "{rendered}");
                 assert!(!rendered.contains("(default)"), "{rendered}");
                 assert!(!rendered.contains("openstack"), "{rendered}");
