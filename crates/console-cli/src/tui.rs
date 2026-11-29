@@ -140,7 +140,7 @@ fn viewer_loop(
         }
         match event::read()? {
             Event::Key(k) if matches!(k.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
-                if keys.is(Action::Quit, k) {
+                if keys.is(Action::Quit, k) || (viewer.ended().is_some() && is_interrupt(k)) {
                     break Exit::Quit;
                 } else if keys.is(Action::Detach, k) {
                     break Exit::Back;
@@ -535,6 +535,10 @@ fn panel(title: &str, accent: Color) -> Block<'_> {
         .title(title)
 }
 
+fn is_interrupt(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL
+}
+
 /// The picker: choose a console and open it; back to the list afterwards.
 pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let keys = Keys::new(&config.tui.keys)?;
@@ -546,9 +550,7 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
             Event::Mouse(mouse) if picker.mouse(mouse) => None,
             Event::Key(k) if k.kind == KeyEventKind::Press => {
                 picker.last_click = None;
-                if keys.is(Action::Quit, k)
-                    || (k.code == KeyCode::Char('c') && k.modifiers == KeyModifiers::CONTROL)
-                {
+                if keys.is(Action::Quit, k) || is_interrupt(k) {
                     break;
                 }
                 if picker.help {
