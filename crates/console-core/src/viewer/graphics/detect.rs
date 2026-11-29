@@ -78,6 +78,11 @@ pub fn classify_vars<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Option<&'stat
     if present("KONSOLE_VERSION") || present("KONSOLE_DBUS_SERVICE") {
         return Some("Konsole");
     }
+    // The app adds the ID to interactive terminal sessions, and the guest
+    // passes it through. Headless guest sessions can carry an empty value.
+    if get("TPP_TERMINAL_SESSION_ID").is_some_and(|id| !id.is_empty()) {
+        return Some("TermuxPP");
+    }
     get("TERM_PROGRAM")
         .and_then(classify_name)
         .or_else(|| get("TERM").and_then(classify_name))
@@ -108,6 +113,7 @@ pub fn classify_process_env() -> Option<&'static str> {
         "GHOSTTY_BIN_DIR",
         "KONSOLE_VERSION",
         "KONSOLE_DBUS_SERVICE",
+        "TPP_TERMINAL_SESSION_ID",
         "TERM_PROGRAM",
         "TERM",
     ]
@@ -194,7 +200,7 @@ impl Probe {
             ),
         };
         Err(format!(
-            "The terminal behind tmux is not known to show images ({what}). It needs the Kitty graphics protocol (kitty, WezTerm, Ghostty or Konsole); if it has it, set {OVERRIDE_ENV}=kitty and press Ctrl+R."
+            "The terminal behind tmux is not known to show images ({what}). It needs the Kitty graphics protocol (kitty, WezTerm, Ghostty, Konsole or TermuxPP); if it has it, set {OVERRIDE_ENV}=kitty and press Ctrl+R."
         ))
     }
 }
@@ -207,7 +213,7 @@ pub fn outside_reason(term: &str) -> String {
         format!("is `{}`", printable(term))
     };
     format!(
-        "This terminal is not known to show images (TERM {term}). It needs the Kitty graphics protocol (kitty, WezTerm, Ghostty or Konsole); if it has it, set {OVERRIDE_ENV}=kitty and press Ctrl+R."
+        "This terminal is not known to show images (TERM {term}). It needs the Kitty graphics protocol (kitty, WezTerm, Ghostty, Konsole or TermuxPP); if it has it, set {OVERRIDE_ENV}=kitty and press Ctrl+R."
     )
 }
 
@@ -269,6 +275,17 @@ mod tests {
             client("xterm-256color", "", Some("Ghostty")).terminal(),
             Some("Ghostty")
         );
+    }
+
+    #[test]
+    fn only_interactive_termuxpp_sessions_identify_the_terminal() {
+        for id in ["session-id", ""] {
+            let env = format!("TERM=xterm-256color\0TPP_TERMINAL_SESSION_ID={id}\0");
+            assert_eq!(
+                classify_environ(env.as_bytes()),
+                (!id.is_empty()).then_some("TermuxPP")
+            );
+        }
     }
 
     #[test]

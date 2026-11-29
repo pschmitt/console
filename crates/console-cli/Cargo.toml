@@ -19,6 +19,7 @@ clap_complete.workspace = true
 console-core.workspace = true
 ratatui.workspace = true
 rpassword.workspace = true
+shlex = "2"
 toml.workspace = true
 url.workspace = true
 zeroize.workspace = true

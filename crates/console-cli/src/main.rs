@@ -430,6 +430,7 @@ fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
     console.view(args.view)?;
     run::prompt_for_password(&mut console)?;
     let view = console.view(args.view)?;
+    run::unlock_view(view, run::unlock_rbw)?;
     run::session(&console, || {
         tui::show(
             &console,

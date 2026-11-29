@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Recognize TermuxPP interactive sessions as Kitty graphics terminals.
+- Give rbw the terminal to unlock before opening a console that uses a direct `rbw get` command.
+
 - Press Escape twice to leave a graphical console and return to the picker.
 - Show cancellable OCI serial setup progress inside the picker before handing off to SSH.
 

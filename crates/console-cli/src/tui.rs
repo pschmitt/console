@@ -87,6 +87,7 @@ pub fn show(
     if let Exit::Next = exit {
         let i = console.views.iter().position(|v| v == view).unwrap_or(0);
         let next = &console.views[(i + 1) % console.views.len()];
+        crate::run::unlock_view(next, crate::run::unlock_rbw)?;
         return show(console, next, settings, fullscreen);
     }
     Ok(0)
@@ -755,6 +756,13 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
             picker.status = format!("{}: {error:#}", console.name);
             continue;
         }
+        let unlock = |screen: &mut Screen, view: &View| {
+            crate::run::unlock_view(view, |rbw| screen.suspend(|| crate::run::unlock_rbw(rbw)))
+        };
+        if let Err(error) = unlock(&mut screen, &console.views[index]) {
+            picker.status = format!("{}: {error:#}", console.name);
+            continue;
+        }
         let mut quit = false;
         let result = crate::run::session(&console, || {
             let mut view = console.views[index].clone();
@@ -775,7 +783,10 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                         quit = true;
                         break Ok(0);
                     }
-                    Exit::Next => view = next_view(&console, &view),
+                    Exit::Next => {
+                        view = next_view(&console, &view);
+                        unlock(&mut screen, &view)?;
+                    }
                 }
             }
         });

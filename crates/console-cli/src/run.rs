@@ -1,11 +1,13 @@
 //! Console lifecycle commands and sessions that run outside the terminal viewer.
 
+use std::io::IsTerminal;
 use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, bail};
 use console_core::config::{Console, Target, View};
-use console_core::endpoint::Secret;
+use console_core::endpoint::{Secret, VncSource};
 use zeroize::Zeroizing;
 
 /// Whether RDP needs an interactive password before the viewer takes the terminal.
@@ -39,6 +41,64 @@ fn prepare_password(
         {
             endpoint.password = Some(secret.clone());
         }
+    }
+    Ok(())
+}
+
+/// Unlock a directly configured rbw credential source, with the caller
+/// deciding how to give the terminal back to pinentry if it is needed.
+pub fn unlock_view(view: &View, prompt: impl FnMut(&Path) -> Result<()>) -> Result<()> {
+    let (password, identity) = match &view.target {
+        Target::Vnc(endpoint) | Target::Rdp(endpoint) => {
+            let password = match &endpoint.password {
+                Some(Secret::Command(command)) => Some(command.as_str()),
+                _ => None,
+            };
+            let identity = match &endpoint.source {
+                VncSource::Oci(oci) => oci.identity_command.as_deref(),
+                _ => None,
+            };
+            (password, identity)
+        }
+        Target::OciSerial(oci) => (None, oci.identity_command.as_deref()),
+        _ => (None, None),
+    };
+    let mut prompt = prompt;
+    for command in [password, identity].into_iter().flatten() {
+        if let Some(rbw) = rbw_command(command) {
+            let status = Command::new(&rbw)
+                .arg("unlocked")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .context("cannot check whether rbw is unlocked")?;
+            if !status.success() {
+                prompt(&rbw)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rbw_command(command: &str) -> Option<PathBuf> {
+    let args = shlex::split(command)?;
+    let program = PathBuf::from(args.first()?);
+    (program.file_name().is_some_and(|name| name == "rbw")
+        && args.get(1).is_some_and(|arg| arg == "get"))
+    .then_some(program)
+}
+
+pub fn unlock_rbw(rbw: &Path) -> Result<()> {
+    if !std::io::stdin().is_terminal() {
+        bail!("rbw is locked; run rbw unlock in an interactive terminal first");
+    }
+    let status = Command::new(rbw)
+        .arg("unlock")
+        .status()
+        .context("cannot run rbw unlock")?;
+    if !status.success() {
+        bail!("rbw unlock exited with status {}", exit_code(status));
     }
     Ok(())
 }
@@ -124,6 +184,41 @@ mod tests {
     use super::*;
     use console_core::config::Config;
     use std::path::Path;
+
+    #[test]
+    fn direct_rbw_commands_prompt_only_when_locked() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("fake tools");
+        std::fs::create_dir(&tools).unwrap();
+        let binary = tools.join("rbw");
+        std::fs::write(
+            &binary,
+            "#!/bin/sh\ncase $1 in\n  unlocked) test -f \"$0.state\" ;;\n  unlock) touch \"$0.state\" ;;\n  *) exit 2 ;;\nesac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Config::parse(
+            &format!(
+                "[consoles.desktop]\ntype = \"rdp\"\nhost = \"example.test\"\nusername = \"fixture\"\npassword_command = '\"{}\" get test'",
+                binary.display()
+            ),
+            Path::new("console.toml"),
+        )
+        .unwrap();
+        let console = config.console("desktop").unwrap();
+        let view = console.view(None).unwrap();
+        unlock_view(view, |rbw| {
+            assert_eq!(rbw, binary);
+            assert!(Command::new(rbw).arg("unlock").status()?.success());
+            Ok(())
+        })
+        .unwrap();
+        unlock_view(view, |_| panic!("already unlocked")).unwrap();
+        assert!(rbw_command("env rbw get example").is_none());
+        assert!(rbw_command("rbw sync").is_none());
+    }
 
     #[test]
     fn prompted_password_is_kept_out_of_debug_output_and_reused() {

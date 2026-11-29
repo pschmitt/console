@@ -5,7 +5,7 @@ The graphical consoles are shown in the terminal with the
 
 ## Terminals
 
-The viewer draws in kitty, WezTerm, Ghostty and Konsole. In a terminal it
+The viewer draws in kitty, WezTerm, Ghostty, Konsole and TermuxPP. In a terminal it
 does not recognise, it says so instead of connecting.
 `CONSOLE_GRAPHICS=kitty` makes it draw anyway; `CONSOLE_GRAPHICS=off`
 turns pictures off.

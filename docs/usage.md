@@ -78,6 +78,9 @@ Serial consoles, console logs and commands run in the current terminal.
 From the picker, OCI serial setup shows progress and accepts `Ctrl+C` to cancel.
 Once the connection is ready, OpenSSH takes over the terminal.
 
+Direct `rbw get …` commands used for a password or OCI identity trigger an interactive
+`rbw unlock` if the vault is locked.
+
 ## The graphical viewer
 
 | Key | |

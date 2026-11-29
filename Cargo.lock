@@ -567,6 +567,7 @@ dependencies = [
  "console-core",
  "ratatui",
  "rpassword",
+ "shlex",
  "tempfile",
  "toml",
  "url",
