@@ -375,8 +375,10 @@ impl Row {
     fn line(&self, icons: bool) -> Line<'_> {
         let mut spans = match &self.console {
             Ok(console) if icons => vec![
-                Span::raw(crate::icons::glyph(console.kind))
-                    .fg(crate::icons::palette(console.kind).0),
+                Span::raw(crate::icons::glyph(console.kind)).fg(match console.kind {
+                    Kind::Pikvm => Color::Cyan,
+                    kind => crate::icons::palette(kind).0,
+                }),
                 Span::raw(" "),
             ],
             Err(_) => vec![Span::raw("! ").red()],
