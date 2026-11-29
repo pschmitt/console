@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show colored provider icons before hostnames in the picker.
+- Label PiKVM’s graphical connection KVM in the picker.
+
 - Add Left and Right pane navigation and restore the Hosts and Details titles.
 
 - Open a one-off connection from the picker with Ctrl+N.

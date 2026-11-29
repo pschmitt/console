@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 
 use anyhow::Result;
-use console_core::config::{Config, Console, Target, View};
+use console_core::config::{Config, Console, Kind, Target, View, ViewKind};
 use console_core::endpoint::OpenStackConsole;
 use console_core::serial::LogMode;
 use console_core::viewer::{KeyHints, PaneOptions, Viewer, loading_screen, render_loading};
@@ -371,6 +371,33 @@ struct Row {
     console: Result<Console, String>,
 }
 
+impl Row {
+    fn line(&self, icons: bool) -> Line<'_> {
+        let mut spans = match &self.console {
+            Ok(console) if icons => vec![
+                Span::raw(crate::icons::glyph(console.kind))
+                    .fg(crate::icons::palette(console.kind).0),
+                Span::raw(" "),
+            ],
+            Err(_) => vec![Span::raw("! ").red()],
+            Ok(_) => Vec::new(),
+        };
+        spans.push(Span::raw(self.name.as_str()).bold());
+        Line::from(spans)
+    }
+}
+
+fn connection_label(provider: Kind, view: ViewKind) -> &'static str {
+    match view {
+        ViewKind::Vnc if provider == Kind::Pikvm => "KVM",
+        ViewKind::Vnc => "VNC",
+        ViewKind::Rdp => "RDP",
+        ViewKind::Serial => "Serial",
+        ViewKind::Log => "Console log",
+        ViewKind::Auto => "Serial or log",
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum OpenView {
     Default,
@@ -433,9 +460,10 @@ impl Picker {
             })
             .collect::<Vec<_>>();
         let mut state = ListState::default();
+        let icons = crate::icons::enabled();
         let host_width = rows
             .iter()
-            .map(|row| Line::raw(row.name.as_str()).width() + usize::from(row.console.is_err()) * 2)
+            .map(|row| row.line(icons).width())
             .max()
             .unwrap_or(0)
             .saturating_add(3);
@@ -458,7 +486,7 @@ impl Picker {
             help: false,
             help_scroll: 0,
             read_only,
-            icons: crate::icons::enabled(),
+            icons,
             divider: None,
             dragging: None,
             list_width: None,
@@ -743,15 +771,7 @@ impl Picker {
         } else {
             let items = visible
                 .iter()
-                .map(|&i| {
-                    let row = &self.rows[i];
-                    let mut spans = Vec::new();
-                    if row.console.is_err() {
-                        spans.push(Span::raw("! ").red());
-                    }
-                    spans.push(Span::raw(row.name.as_str()).bold());
-                    ListItem::new(Line::from(spans))
-                })
+                .map(|&i| ListItem::new(self.rows[i].line(self.icons)))
                 .collect::<Vec<_>>();
             if items.is_empty() {
                 let empty = if self.rows.is_empty() {
@@ -856,16 +876,9 @@ impl Picker {
                                 .enumerate()
                                 .skip(self.view_offset)
                                 .map(|(i, view)| {
-                                    use console_core::config::ViewKind;
                                     let line = Line::from(vec![
                                         Span::raw("  • ").cyan(),
-                                        Span::raw(match view.kind {
-                                            ViewKind::Vnc => "VNC",
-                                            ViewKind::Rdp => "RDP",
-                                            ViewKind::Serial => "Serial",
-                                            ViewKind::Log => "Console log",
-                                            ViewKind::Auto => "Serial or log",
-                                        }),
+                                        Span::raw(connection_label(c.kind, view.kind)),
                                         if i == 0 && c.views.len() > 1 {
                                             Span::raw("  (default)").dim()
                                         } else {
@@ -1299,7 +1312,12 @@ fn force_read_only(console: &mut Console) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use console_core::config::ViewKind;
+
+    #[test]
+    fn pikvm_graphical_view_is_labeled_kvm() {
+        assert_eq!(connection_label(Kind::Pikvm, ViewKind::Vnc), "KVM");
+        assert_eq!(connection_label(Kind::Oci, ViewKind::Vnc), "VNC");
+    }
 
     #[test]
     fn new_connection_resolves_ephemeral_targets_and_rejects_credentials() {
@@ -1419,10 +1437,27 @@ host = "10.9.9.9"
                 assert!(!rendered.contains("(default)"), "{rendered}");
                 assert!(!rendered.contains("openstack"), "{rendered}");
                 let kind = console_core::config::Kind::Vnc;
-                let cells = &terminal.backend().buffer().content;
+                let buffer = terminal.backend().buffer();
+                let host_row = picker.list_area.y + 1;
+                let glyph = buffer.cell((picker.list_area.x + 2, host_row)).unwrap();
+                assert_eq!(glyph.symbol(), crate::icons::glyph(kind));
+                assert_eq!(glyph.fg, crate::icons::palette(kind).0);
+                let name = buffer
+                    .cell((
+                        picker.list_area.x
+                            + 2
+                            + Line::raw(crate::icons::glyph(kind)).width() as u16
+                            + 1,
+                        host_row,
+                    ))
+                    .unwrap();
+                assert_eq!(name.symbol(), "l");
+                assert_eq!(name.fg, Color::Reset);
+                let cells = &buffer.content;
                 let icon = cells
                     .iter()
-                    .find(|cell| cell.symbol() == crate::icons::glyph(kind))
+                    .filter(|cell| cell.symbol() == crate::icons::glyph(kind))
+                    .nth(1)
                     .unwrap();
                 assert_eq!(icon.fg, crate::icons::palette(kind).0);
                 let label = cells
