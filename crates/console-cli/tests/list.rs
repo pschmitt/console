@@ -1,12 +1,22 @@
 use std::process::Command;
 
 #[test]
-fn provider_colors_apply_only_to_icons_in_the_table() {
+fn table_presents_provider_colors_and_view_labels() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("console.toml");
     std::fs::write(
         &path,
-        "[consoles.web]\ntype = \"openstack\"\nread_only = true\n",
+        r#"
+[consoles.web]
+type = "openstack"
+read_only = true
+
+[consoles.z-kvm]
+type = "pikvm"
+url = "https://kvm.example.test"
+username = "operator"
+password_command = "false"
+"#,
     )
     .unwrap();
     let listing = |format: &[&str], icons: &str| {
@@ -23,12 +33,15 @@ fn provider_colors_apply_only_to_icons_in_the_table() {
         String::from_utf8(out.stdout).unwrap()
     };
 
-    assert!(listing(&[], "1").contains("\x1b[38;2;236;25;68m\u{e856}\x1b[0m openstack"));
-    assert!(listing(&[], "1").contains("\x1b[33m (ro)"));
+    let table = listing(&[], "1");
+    assert!(table.starts_with("\x1b[1mNAME"));
+    assert!(table.contains("\x1b[2mmjpeg\x1b[0m"));
+    assert!(table.contains("\x1b[38;2;236;25;68m\u{e856}\x1b[0m openstack"));
+    assert!(table.contains("\x1b[33m (ro)"));
     let without_icons = listing(&[], "0");
     assert!(without_icons.contains("  openstack  "));
     assert!(!without_icons.contains("\x1b[38;2;236;25;68m"));
-    assert_eq!(listing(&["--names"], "1"), "web\n");
+    assert_eq!(listing(&["--names"], "1"), "web\nz-kvm\n");
     let json = listing(&["--json"], "1");
     assert!(json.starts_with("{\"name\":\"web\",\"type\":\"openstack\","));
     assert!(!json.contains(['\x1b', '\u{e856}']));

@@ -493,7 +493,7 @@ fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
         "{:width$}  {:type_width$}  {:16}  DESCRIPTION",
         "NAME", "TYPE", "VIEWS"
     );
-    println!("{}", paint(&heading, "1;36"));
+    println!("{}", paint(&heading, "1"));
     let mut bad = 0;
     for (name, console) in &rows {
         let name = paint(&format!("{name:width$}"), "1");
@@ -502,7 +502,10 @@ fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
                 let views = c
                     .views
                     .iter()
-                    .map(|v| v.kind.as_str())
+                    .map(|v| match (c.kind, v.kind) {
+                        (Kind::Pikvm, ViewKind::Vnc) => "mjpeg",
+                        (_, kind) => kind.as_str(),
+                    })
                     .collect::<Vec<_>>()
                     .join(",");
                 let mode = if c.read_only { " (ro)" } else { "" };
