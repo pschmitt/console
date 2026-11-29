@@ -626,6 +626,7 @@ if command -v timeout >/dev/null 2>&1; then
   tc='timeout -k 5 90'
   to='timeout -k 5 60'
 fi
+cleanup_timeout=$to
 tag="{\"console\":\"$CONSOLE_OCI_NONCE\"}"
 
 valid_id() {
@@ -673,15 +674,32 @@ others() {
   $to "$@" compute instance-console-connection list \
     "--instance-id=$CONSOLE_OCI_INSTANCE" --all \
     --query "data[?\"lifecycle-state\"=='ACTIVE'].id | join(' ', @)" \
-    --raw-output </dev/null 2>/dev/null
+    --raw-output </dev/null
+}
+
+remaining() {
+  printf '%s\n' "$((conflict_deadline - $(date +%s)))"
+}
+
+conflict_timeout() {
+  printf 'conflict-timeout\n' 2>/dev/null
+  exit 1
 }
 
 # A connection that is still there (another session's, a leftover, or console's
 # own closing after a view switch) makes OCI refuse a new one with 409. Close
 # the others (CONSOLE_OCI_CLOSE_OTHERS) or wait for them to go.
-waited=0
+conflict_deadline=
 closed=
 while :; do
+  if [ -n "$conflict_deadline" ]; then
+    left=$(remaining)
+    [ "$left" -gt 0 ] || conflict_timeout
+    if [ -n "$to" ]; then
+      tc="timeout -k 1 $left"
+      to=$tc
+    fi
+  fi
   out=$($tc "$@" --no-retry compute instance-console-connection create \
     "--instance-id=$CONSOLE_OCI_INSTANCE" "--ssh-public-key-file=$CONSOLE_OCI_PUBKEY" \
     "--freeform-tags=$tag" --query data.id --raw-output </dev/null 2>&1)
@@ -690,16 +708,47 @@ while :; do
     *"already exists or has not been terminated"*) ;;
     *) break ;;
   esac
+  if [ -z "$conflict_deadline" ]; then
+    conflict_deadline=$(($(date +%s) + 60))
+  fi
+  left=$(remaining)
+  [ "$left" -gt 0 ] || conflict_timeout
+  if [ -n "$to" ]; then
+    to="timeout -k 1 $left"
+  fi
   if [ "$CONSOLE_OCI_CLOSE_OTHERS" = 1 ]; then
     if [ "$closed" != 1 ]; then
-      closed=1
-      printf 'closing\n' 2>/dev/null
-      for other in $(others "$@"); do
+      old=$(others "$@")
+      case $? in
+        0) ;;
+        124|137) conflict_timeout ;;
+        *) printf 'conflict-list-failed\n' 2>/dev/null; exit 1 ;;
+      esac
+      if [ -n "$old" ]; then
+        printf 'closing\n' 2>/dev/null
+      fi
+      for other in $old; do
         if valid_id "$other"; then
+          left=$(remaining)
+          [ "$left" -gt 0 ] || conflict_timeout
+          if [ -n "$to" ]; then
+            to="timeout -k 1 $left"
+          fi
+          printf 'retiring\n' 2>/dev/null
           $to "$@" compute instance-console-connection delete \
-            "--instance-console-connection-id=$other" --force </dev/null >/dev/null 2>&1
+            "--instance-console-connection-id=$other" --force \
+            --wait-for-state DELETED --wait-interval-seconds 2 \
+            "--max-wait-seconds=$left" </dev/null >/dev/null
+          case $? in
+            0) closed=1 ;;
+            2|124|137) conflict_timeout ;;
+            *) printf 'conflict-delete-failed\n' 2>/dev/null; exit 1 ;;
+          esac
         fi
       done
+      if [ "$closed" = 1 ]; then
+        continue
+      fi
     fi
   else
     n=$(foreign "$@")
@@ -708,16 +757,15 @@ while :; do
       exit 1
     fi
   fi
-  if [ "$waited" -ge "${CONSOLE_OCI_CONFLICT_WAIT:-60}" ]; then
-    printf 'busy\n' 2>/dev/null
-    exit 1
+  printf 'waiting\n' 2>/dev/null
+  left=$(remaining)
+  [ "$left" -gt 0 ] || conflict_timeout
+  if [ "$left" -gt 5 ]; then
+    left=5
   fi
-  if [ "$waited" -eq 0 ]; then
-    printf 'waiting\n' 2>/dev/null
-  fi
-  sleep 5
-  waited=$((waited + 5))
+  sleep "$left"
 done
+to=$cleanup_timeout
 id=
 if [ "$rc" -eq 0 ] && valid_id "$out"; then
   id=$out
@@ -772,6 +820,10 @@ enum Event {
     Busy,
     /// The instance's other connections are being closed to make room.
     Closing,
+    Retiring,
+    ConflictTimeout,
+    ConflictListFailed,
+    ConflictDeleteFailed,
 }
 
 fn is_connection_ocid(s: &str) -> bool {
@@ -790,6 +842,10 @@ fn parse_event(line: &str) -> Option<Event> {
         None if line == "waiting" => Some(Event::Waiting),
         None if line == "busy" => Some(Event::Busy),
         None if line == "closing" => Some(Event::Closing),
+        None if line == "retiring" => Some(Event::Retiring),
+        None if line == "conflict-timeout" => Some(Event::ConflictTimeout),
+        None if line == "conflict-list-failed" => Some(Event::ConflictListFailed),
+        None if line == "conflict-delete-failed" => Some(Event::ConflictDeleteFailed),
         _ => None,
     }
 }
@@ -895,8 +951,15 @@ impl Supervisor {
         status: Option<&dyn Fn(&str)>,
     ) -> Result<String> {
         let deadline = Instant::now() + CREATE_WAIT;
+        let mut recovery = None;
         loop {
             interrupt()?;
+            if Instant::now() >= deadline {
+                bail!(
+                    "creating the console connection timed out; if the request goes \
+                     through after all, the connection is deleted in the background"
+                );
+            }
             match self.events.recv_timeout(Duration::from_millis(50)) {
                 Ok(Event::Id(id)) => {
                     self.id = Some(id.clone());
@@ -921,11 +984,39 @@ impl Supervisor {
                          delete`, and press Ctrl+R"
                     );
                 }
-                Ok(event @ (Event::Closing | Event::Waiting)) => {
+                Ok(Event::ConflictTimeout) => {
+                    self.ended = true;
+                    bail!(
+                        "OCI did not release the previous console connection within 60 seconds; \
+                         check its state under Console connection in OCI"
+                    );
+                }
+                Ok(event @ (Event::ConflictListFailed | Event::ConflictDeleteFailed)) => {
+                    self.ended = true;
+                    let operation = if event == Event::ConflictListFailed {
+                        "listing existing OCI console connections"
+                    } else {
+                        "deleting the previous OCI console connection"
+                    };
+                    bail!(
+                        "{operation} failed: {}",
+                        describe_failure(&self.failure_text())
+                    );
+                }
+                Ok(event @ (Event::Closing | Event::Waiting | Event::Retiring)) => {
                     let message = match event {
                         Event::Closing => "Closing the previous console connection",
+                        Event::Retiring => "Waiting for OCI to confirm deletion",
                         _ => "Waiting for OCI to release the console slot",
                     };
+                    if let Some((_, current, _)) = recovery
+                        && current == message
+                    {
+                        continue;
+                    }
+                    let now = Instant::now();
+                    let start = recovery.map_or(now, |(start, _, _)| start);
+                    recovery = Some((start, message, now));
                     if let Some(status) = status {
                         status(message);
                     } else if !self.quiet {
@@ -934,11 +1025,16 @@ impl Supervisor {
                 }
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => {
-                    if Instant::now() >= deadline {
-                        bail!(
-                            "creating the console connection timed out; if the request goes \
-                             through after all, the connection is deleted in the background"
-                        );
+                    if let Some((start, message, last)) = &mut recovery
+                        && last.elapsed() >= Duration::from_secs(10)
+                    {
+                        *last = Instant::now();
+                        let message = format!("{message} ({}s elapsed)", start.elapsed().as_secs());
+                        if let Some(status) = status {
+                            status(&message);
+                        } else if !self.quiet {
+                            crate::progress::waiting("oci: ", &message);
+                        }
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -1016,8 +1112,15 @@ impl Supervisor {
             match self.events.recv_timeout(Duration::from_millis(50)) {
                 Ok(Event::Id(id)) => self.id = Some(id),
                 // The helper gave up on creating one: nothing to clean up.
-                Ok(Event::Failed(_) | Event::Deleted | Event::Busy) => break,
-                Ok(Event::Waiting | Event::Closing) => {}
+                Ok(
+                    Event::Failed(_)
+                    | Event::Deleted
+                    | Event::Busy
+                    | Event::ConflictTimeout
+                    | Event::ConflictListFailed
+                    | Event::ConflictDeleteFailed,
+                ) => break,
+                Ok(Event::Waiting | Event::Closing | Event::Retiring) => {}
                 Ok(Event::Kept) => {
                     self.say(&format!(
                         "keeping console connection {}",
@@ -1403,7 +1506,7 @@ fn session(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
         run_ssh(&ssh_bin, &args)
     })();
     let interrupted = matches!(&result, Err(e) if e.downcast_ref::<Interrupted>().is_some());
-    owner.finish(interrupted || (poll.is_some() && !handed_off));
+    owner.finish(interrupted || !handed_off);
     result
 }
 
@@ -1729,6 +1832,13 @@ case "$*" in
     echo '{CONN}' ;;
   *"instance-console-connection get"*) cat '{d}/conn.json' ;;
   *"instance-console-connection delete"*)
+    case "$*" in
+      *"--wait-for-state DELETED"*)
+        if [ -f '{d}/delete_conflict_fail' ]; then
+          cat '{d}/delete_conflict_fail' >&2
+          exit 1
+        fi ;;
+    esac
     if [ -f '{d}/create_done' ]; then touch '{d}/after_create'; fi ;;
   *"compute instance list"*) cat '{d}/instances.json' ;;
   *"compute instance get"*) echo '{COMP}' ;;
@@ -2088,8 +2198,32 @@ esac
         let deletes = fx.deletes();
         assert_eq!(deletes.len(), 2, "{deletes:#?}");
         assert!(deletes[0].contains(other), "the other one first");
+        assert!(deletes[0].contains("--wait-for-state DELETED"));
         assert!(deletes[1].contains(CONN), "then ours, at the end");
         assert!(!fx.path("PWNED").exists());
+    }
+
+    #[test]
+    fn conflict_delete_failure_is_reported_without_retrying_or_leaking_details() {
+        let fx = fixture(&good(), instances(), "exit 0");
+        fx.write("conflicts", "1");
+        fx.write("others", "ocid1.instanceconsoleconnection.oc1..other\n");
+        fx.write(
+            "delete_conflict_fail",
+            "ServiceError:\n{\"code\": \"NotAuthorizedOrNotFound\", \"status\": 404, \"message\": \"private-provider-detail\"}\n",
+        );
+        let err = format!("{:#}", run(&fx.opts).unwrap_err());
+        assert!(err.contains("deleting the previous OCI console connection failed"));
+        assert!(err.contains("NotAuthorizedOrNotFound (HTTP 404)"));
+        assert!(!err.contains("private-provider-detail"));
+        assert_eq!(
+            fx.log()
+                .iter()
+                .filter(|line| line.contains("instance-console-connection create"))
+                .count(),
+            1
+        );
+        assert!(fx.ssh_args().is_none());
     }
 
     #[test]

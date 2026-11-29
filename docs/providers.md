@@ -86,7 +86,10 @@ connection:
 The connection is tagged and owned by a small helper process that deletes
 it when `console` ends, also when it is killed. OCI allows one console
 connection per instance: by default other connections that are in the way
-are deleted (`close_others = false` waits for them instead).
+are deleted (`close_others = false` waits for them instead). When replacing a
+connection, Console waits for OCI to confirm deletion. Recovery after a
+conflict has a 60-second budget that includes OCI requests. Setup reports
+elapsed time while waiting and reports listing or deletion failures directly.
 
 Needs: the `oci` CLI and its configuration, `ssh`, and an RSA identity
 (OCI does not take other key types for console connections).
