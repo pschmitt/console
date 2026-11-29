@@ -4,7 +4,7 @@ mod adhoc;
 mod run;
 mod tui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -18,8 +18,11 @@ use console_core::config::{Config, Console, Kind, ViewKind};
 /// Without a target, a picker lists the consoles of the configuration
 /// (`$XDG_CONFIG_HOME/console/config.toml`, after `/etc/console/config.toml`).
 #[derive(Parser, Debug)]
-#[command(name = "console", version, args_conflicts_with_subcommands = true)]
+#[command(name = "console", version)]
 struct Cli {
+    /// The configuration file to use instead of the system's and the user's
+    #[arg(short, long, env = console_core::config::CONFIG_ENV, global = true)]
+    config: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Cmd>,
     #[command(flatten)]
@@ -44,16 +47,7 @@ enum Cmd {
 }
 
 #[derive(Args, Debug, Clone, Default)]
-struct Common {
-    /// The configuration file to use instead of the system's and the user's
-    #[arg(short, long, env = console_core::config::CONFIG_ENV, global = true)]
-    config: Option<PathBuf>,
-}
-
-#[derive(Args, Debug, Clone, Default)]
 struct OpenArgs {
-    #[command(flatten)]
-    common: Common,
     /// A console of the configuration; with --type, the host, server,
     /// instance or command; or a URI: vnc://[USER@]HOST[:PORT],
     /// openstack://SERVER?cloud=NAME, oci://INSTANCE?profile=NAME
@@ -95,8 +89,6 @@ struct OpenArgs {
 
 #[derive(Args, Debug)]
 struct LsArgs {
-    #[command(flatten)]
-    common: Common,
     /// Names only, one per line
     #[arg(long, conflicts_with = "json")]
     names: bool,
@@ -107,8 +99,6 @@ struct LsArgs {
 
 #[derive(Args, Debug)]
 struct TuiArgs {
-    #[command(flatten)]
-    common: Common,
     /// Open every console read-only
     #[arg(short, long)]
     read_only: bool,
@@ -124,12 +114,11 @@ fn parse_kind(s: &str) -> Result<Kind> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let config = cli.config.as_deref();
     let result = match cli.command {
-        Some(Cmd::Open(args)) => open(&args),
-        Some(Cmd::Ls(args)) => ls(&args),
-        Some(Cmd::Tui(args)) => {
-            Config::load(args.common.config.as_deref()).and_then(|c| tui::pick(c, args.read_only))
-        }
+        Some(Cmd::Open(args)) => open(config, &args),
+        Some(Cmd::Ls(args)) => ls(config, &args),
+        Some(Cmd::Tui(args)) => Config::load(config).and_then(|c| tui::pick(c, args.read_only)),
         Some(Cmd::Completions { shell }) => {
             clap_complete::generate(
                 shell,
@@ -143,11 +132,10 @@ fn main() -> ExitCode {
             if cli.open.kind.is_some() {
                 Err(anyhow::anyhow!("--type needs a target"))
             } else {
-                Config::load(cli.open.common.config.as_deref())
-                    .and_then(|c| tui::pick(c, cli.open.read_only))
+                Config::load(config).and_then(|c| tui::pick(c, cli.open.read_only))
             }
         }
-        None => open(&cli.open),
+        None => open(config, &cli.open),
     };
     match result {
         Ok(code) => ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1)),
@@ -159,7 +147,7 @@ fn main() -> ExitCode {
 }
 
 /// The console ARGS name, from the configuration or made up on the spot.
-fn resolve(args: &OpenArgs) -> Result<Console> {
+fn resolve(config_path: Option<&Path>, args: &OpenArgs) -> Result<Console> {
     let target = args.target.as_deref().context("no console given")?;
     if args.password.is_some() && std::env::var_os("CONSOLE_PASSWORD").is_none() {
         eprintln!(
@@ -168,15 +156,15 @@ fn resolve(args: &OpenArgs) -> Result<Console> {
     }
     let config = if args.kind.is_some() || target.contains("://") {
         // Defaults still apply to an ad-hoc console.
-        Config::load(args.common.config.as_deref()).unwrap_or_default()
+        Config::load(config_path).unwrap_or_default()
     } else {
-        Config::load(args.common.config.as_deref())?
+        Config::load(config_path)?
     };
     adhoc::resolve(&config, target, args)
 }
 
-fn open(args: &OpenArgs) -> Result<i32> {
-    let console = resolve(args)?;
+fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
+    let console = resolve(config, args)?;
     let view = console.view(args.view)?.clone();
     if view.target.graphical() {
         tui::show(&console, &view)
@@ -185,8 +173,8 @@ fn open(args: &OpenArgs) -> Result<i32> {
     }
 }
 
-fn ls(args: &LsArgs) -> Result<i32> {
-    let config = Config::load(args.common.config.as_deref())?;
+fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
+    let config = Config::load(config)?;
     let mut rows = Vec::new();
     for name in config.names() {
         rows.push((name.to_string(), config.console(name)));
@@ -295,6 +283,17 @@ mod tests {
             cli.command,
             Some(Cmd::Ls(LsArgs { json: true, .. }))
         ));
+        // A flag before the subcommand does not turn it into a target.
+        for argv in [
+            ["console", "--config", "c.toml", "ls"],
+            ["console", "ls", "--config", "c.toml"],
+        ] {
+            let cli = Cli::try_parse_from(argv).unwrap();
+            assert!(matches!(cli.command, Some(Cmd::Ls(_))), "{argv:?}");
+            assert_eq!(cli.config.as_deref(), Some(Path::new("c.toml")));
+        }
+        let cli = Cli::try_parse_from(["console", "-c", "c.toml", "-r", "web-1"]).unwrap();
+        assert!(cli.command.is_none() && cli.open.read_only);
         let cli = Cli::try_parse_from(["console", "open", "ls"]).unwrap();
         assert!(matches!(cli.command, Some(Cmd::Open(ref a)) if a.target.as_deref() == Some("ls")));
         let cli =

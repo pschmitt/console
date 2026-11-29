@@ -48,7 +48,15 @@ pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console
     let entry = overrides.with_defaults(&base);
     let mut console = entry
         .resolve(&name, &config.defaults)
-        .with_context(|| format!("console \"{name}\""))?;
+        .with_context(|| format!("console \"{name}\""))
+        .map_err(|e| {
+            let message = format!("{e:#}");
+            if message.contains("set allow_remote") {
+                anyhow::anyhow!("{message} (--allow-remote on the command line)")
+            } else {
+                e
+            }
+        })?;
     if let Some(password) = &args.password {
         for view in &mut console.views {
             if let Target::Vnc(endpoint) = &mut view.target {
@@ -165,7 +173,8 @@ mod tests {
         assert_eq!((d.host.as_str(), d.port), ("127.0.0.1", 5901));
         assert_eq!(vnc(&c).username.as_deref(), Some("me"));
         assert!(resolve(&Config::default(), "vnc://u:pw@127.0.0.1", &args("")).is_err());
-        assert!(resolve(&Config::default(), "vnc://10.1.1.1", &args("")).is_err());
+        let err = resolve(&Config::default(), "vnc://10.1.1.1", &args("")).unwrap_err();
+        assert!(format!("{err:#}").contains("--allow-remote"), "{err:#}");
         let c = resolve(
             &Config::default(),
             "vnc://10.1.1.1?allow_remote=true",
