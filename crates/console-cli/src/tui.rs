@@ -518,12 +518,27 @@ impl Picker {
     }
 
     fn toggle_focus(&mut self) {
-        self.filtering = false;
-        self.focused_view = (self.focused_view.is_none()
+        if self.focused_view.is_some() {
+            self.focused_view = None;
+        } else {
+            self.focus_details();
+        }
+    }
+
+    fn focus_filter(&mut self) {
+        self.focused_view = None;
+        self.filtering = true;
+    }
+
+    fn focus_details(&mut self) {
+        if self.focused_view.is_none()
             && self
                 .selected()
-                .is_some_and(|index| self.rows[index].console.is_ok()))
-        .then_some(0);
+                .is_some_and(|index| self.rows[index].console.is_ok())
+        {
+            self.filtering = false;
+            self.focused_view = Some(0);
+        }
     }
 
     fn open_focused(&self) -> OpenView {
@@ -552,8 +567,7 @@ impl Picker {
         }
         if self.filter_area.contains(point) && event.kind == MouseEventKind::Down(MouseButton::Left)
         {
-            self.focused_view = None;
-            self.filtering = true;
+            self.focus_filter();
             self.last_click = None;
             return None;
         }
@@ -680,6 +694,21 @@ impl Picker {
         } else {
             (body, None, Borders::NONE)
         };
+        let host_area = if host_area.height >= 3 {
+            let frame = Block::new()
+                .borders(Borders::TOP)
+                .title(" Hosts ")
+                .border_style(Style::new().fg(if self.focused_view.is_none() {
+                    Color::Cyan
+                } else {
+                    Color::DarkGray
+                }));
+            let inner = frame.inner(host_area);
+            f.render_widget(frame, host_area);
+            inner
+        } else {
+            host_area
+        };
         let [list_area, status, filter_box] = Layout::vertical([
             Constraint::Min(0),
             Constraint::Length(u16::from(!self.status.is_empty() && host_area.height >= 3)),
@@ -698,7 +727,7 @@ impl Picker {
         };
         self.filter_area = filter;
         if self.help {
-            let rows = std::iter::once(("switch panes", "Tab, Shift+Tab".to_string()))
+            let rows = std::iter::once(("switch panes", "← filter, → details, Tab".to_string()))
                 .chain(keys.help())
                 .map(|(name, bindings)| {
                     Line::from(vec![
@@ -742,111 +771,119 @@ impl Picker {
                     .highlight_style(Style::new().bg(Color::Rgb(31, 48, 65)).bold());
                 f.render_stateful_widget(list, list_area, &mut self.state);
             }
-            if let (Some(area), Some(i)) = (details, selected) {
-                let row = &self.rows[i];
-                let accent = match &row.console {
-                    Ok(_) if self.focused_view.is_some() => Color::Cyan,
-                    Ok(_) => Color::DarkGray,
-                    Err(_) => Color::Red,
+            if let Some(area) = details {
+                let row = selected.map(|i| &self.rows[i]);
+                let accent = if row.is_some_and(|row| row.console.is_err()) {
+                    Color::Red
+                } else if self.focused_view.is_some() {
+                    Color::Cyan
+                } else {
+                    Color::DarkGray
                 };
-                let divider = Block::new()
+                let mut divider = Block::new()
                     .borders(separator)
                     .border_style(Style::new().fg(accent));
+                if area.height >= 3 {
+                    divider = divider.borders(separator | Borders::TOP).title(" Details ");
+                }
                 let inner = divider.inner(area);
                 f.render_widget(divider, area);
-                match &row.console {
-                    Ok(c) => {
-                        let available = inner.height.saturating_sub(c.views.len() as u16);
-                        let section_height = u16::from(available >= 3);
-                        let heading = (available - section_height)
-                            .min(2 + u16::from(c.description.is_some()));
-                        let [header, section, views, footer] = Layout::vertical([
-                            Constraint::Length(heading),
-                            Constraint::Length(section_height),
-                            Constraint::Length(c.views.len() as u16),
-                            Constraint::Min(0),
-                        ])
-                        .areas(inner);
-                        let name = Span::raw(row.name.as_str()).bold().fg(Color::Cyan);
-                        let provider_colour = crate::icons::palette(c.kind).0;
-                        let mut provider = Vec::new();
-                        if self.icons {
-                            provider
-                                .push(Span::raw(crate::icons::glyph(c.kind)).fg(provider_colour));
-                            provider.push(Span::raw(" "));
-                        }
-                        provider.push(Span::raw(c.kind.as_str()));
-                        let mut summary = vec![Span::raw("Host   ").dim(), name];
-                        let mut metadata = Vec::new();
-                        if heading < 2 {
-                            summary.push(Span::raw("   "));
-                            summary.extend(provider);
-                            metadata.push(Line::from(summary));
-                        } else {
-                            metadata.push(Line::from(summary));
-                            provider.insert(0, Span::raw("Type   ").dim());
-                            metadata.push(Line::from(provider));
-                        }
-                        if let Some(description) = &c.description {
-                            metadata.push(Line::from(vec![
-                                Span::raw("Note   ").dim(),
-                                Span::raw(description.as_str()),
-                            ]));
-                        }
-                        f.render_widget(Paragraph::new(metadata), header);
-                        f.render_widget(Line::from("Available connections").bold(), section);
-                        self.view_area = views;
-                        self.view_offset = self.focused_view.map_or(0, |index| {
-                            (index + 1).saturating_sub(usize::from(views.height))
-                        });
-                        let lines = c
-                            .views
-                            .iter()
-                            .enumerate()
-                            .skip(self.view_offset)
-                            .map(|(i, view)| {
-                                use console_core::config::ViewKind;
-                                let line = Line::from(vec![
-                                    Span::raw("  • ").cyan(),
-                                    Span::raw(match view.kind {
-                                        ViewKind::Vnc => "VNC",
-                                        ViewKind::Rdp => "RDP",
-                                        ViewKind::Serial => "Serial",
-                                        ViewKind::Log => "Console log",
-                                        ViewKind::Auto => "Serial or log",
-                                    }),
-                                    if i == 0 && c.views.len() > 1 {
-                                        Span::raw("  (default)").dim()
+                if let Some(row) = row {
+                    match &row.console {
+                        Ok(c) => {
+                            let available = inner.height.saturating_sub(c.views.len() as u16);
+                            let section_height = u16::from(available >= 3);
+                            let heading = (available - section_height)
+                                .min(2 + u16::from(c.description.is_some()));
+                            let [header, section, views, footer] = Layout::vertical([
+                                Constraint::Length(heading),
+                                Constraint::Length(section_height),
+                                Constraint::Length(c.views.len() as u16),
+                                Constraint::Min(0),
+                            ])
+                            .areas(inner);
+                            let name = Span::raw(row.name.as_str()).bold().fg(Color::Cyan);
+                            let provider_colour = crate::icons::palette(c.kind).0;
+                            let mut provider = Vec::new();
+                            if self.icons {
+                                provider.push(
+                                    Span::raw(crate::icons::glyph(c.kind)).fg(provider_colour),
+                                );
+                                provider.push(Span::raw(" "));
+                            }
+                            provider.push(Span::raw(c.kind.as_str()));
+                            let mut summary = vec![Span::raw("Host   ").dim(), name];
+                            let mut metadata = Vec::new();
+                            if heading < 2 {
+                                summary.push(Span::raw("   "));
+                                summary.extend(provider);
+                                metadata.push(Line::from(summary));
+                            } else {
+                                metadata.push(Line::from(summary));
+                                provider.insert(0, Span::raw("Type   ").dim());
+                                metadata.push(Line::from(provider));
+                            }
+                            if let Some(description) = &c.description {
+                                metadata.push(Line::from(vec![
+                                    Span::raw("Note   ").dim(),
+                                    Span::raw(description.as_str()),
+                                ]));
+                            }
+                            f.render_widget(Paragraph::new(metadata), header);
+                            f.render_widget(Line::from("Available connections").bold(), section);
+                            self.view_area = views;
+                            self.view_offset = self.focused_view.map_or(0, |index| {
+                                (index + 1).saturating_sub(usize::from(views.height))
+                            });
+                            let lines = c
+                                .views
+                                .iter()
+                                .enumerate()
+                                .skip(self.view_offset)
+                                .map(|(i, view)| {
+                                    use console_core::config::ViewKind;
+                                    let line = Line::from(vec![
+                                        Span::raw("  • ").cyan(),
+                                        Span::raw(match view.kind {
+                                            ViewKind::Vnc => "VNC",
+                                            ViewKind::Rdp => "RDP",
+                                            ViewKind::Serial => "Serial",
+                                            ViewKind::Log => "Console log",
+                                            ViewKind::Auto => "Serial or log",
+                                        }),
+                                        if i == 0 && c.views.len() > 1 {
+                                            Span::raw("  (default)").dim()
+                                        } else {
+                                            Span::raw("")
+                                        },
+                                    ]);
+                                    if self.focused_view == Some(i) {
+                                        line.style(Style::new().bg(Color::Rgb(31, 48, 65)).bold())
                                     } else {
-                                        Span::raw("")
-                                    },
-                                ]);
-                                if self.focused_view == Some(i) {
-                                    line.style(Style::new().bg(Color::Rgb(31, 48, 65)).bold())
-                                } else {
-                                    line
-                                }
-                            })
-                            .collect::<Vec<_>>();
-                        f.render_widget(Paragraph::new(lines), views);
-                        if c.read_only {
-                            f.render_widget(
-                                Line::from(vec![
-                                    Span::raw("Access ").dim(),
-                                    Span::raw("read-only").yellow(),
-                                ]),
-                                footer,
-                            );
+                                        line
+                                    }
+                                })
+                                .collect::<Vec<_>>();
+                            f.render_widget(Paragraph::new(lines), views);
+                            if c.read_only {
+                                f.render_widget(
+                                    Line::from(vec![
+                                        Span::raw("Access ").dim(),
+                                        Span::raw("read-only").yellow(),
+                                    ]),
+                                    footer,
+                                );
+                            }
                         }
+                        Err(error) => f.render_widget(
+                            Paragraph::new(vec![
+                                Line::from(row.name.as_str()).bold(),
+                                Line::from(error.as_str()).red(),
+                            ])
+                            .wrap(Wrap { trim: true }),
+                            inner,
+                        ),
                     }
-                    Err(error) => f.render_widget(
-                        Paragraph::new(vec![
-                            Line::from(row.name.as_str()).bold(),
-                            Line::from(error.as_str()).red(),
-                        ])
-                        .wrap(Wrap { trim: true }),
-                        inner,
-                    ),
                 }
             }
         }
@@ -1046,6 +1083,19 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     }
                     continue;
                 }
+                if k.modifiers.is_empty() {
+                    match k.code {
+                        KeyCode::Left => {
+                            picker.focus_filter();
+                            continue;
+                        }
+                        KeyCode::Right => {
+                            picker.focus_details();
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
                 if keys.is(Action::NewConnection, k) {
                     let Some(console) = new_connection(&mut screen, &mut picker, &keys, &config)?
                     else {
@@ -1054,8 +1104,7 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     temporary = Some(console);
                     Some(OpenView::Default)
                 } else if keys.is(Action::Filter, k) {
-                    picker.focused_view = None;
-                    picker.filtering = true;
+                    picker.focus_filter();
                     picker.status.clear();
                     continue;
                 } else if keys.is(Action::Help, k) {
@@ -1342,6 +1391,8 @@ host = "10.9.9.9"
                 .map(|cell| cell.symbol())
                 .collect::<String>();
             if w >= 65 {
+                assert!(rendered.contains("Hosts"), "{rendered}");
+                assert!(rendered.contains("Details"), "{rendered}");
                 assert!(rendered.contains("the lab desktop"), "{rendered}");
                 assert!(rendered.contains("Available connections"), "{rendered}");
                 assert!(rendered.contains("• VNC"), "{rendered}");
@@ -1407,6 +1458,14 @@ host = "10.9.9.9"
         picker.step(1);
         assert_eq!(picker.selected(), host);
         assert_eq!(picker.open_focused(), OpenView::View(1));
+        picker.focus_details();
+        assert_eq!(picker.open_focused(), OpenView::View(1));
+        picker.focus_filter();
+        assert!(picker.filtering);
+        assert_eq!(picker.open_focused(), OpenView::Default);
+        picker.focus_details();
+        assert!(!picker.filtering);
+        assert_eq!(picker.open_focused(), OpenView::View(0));
         picker.toggle_focus();
         assert_eq!(picker.open_focused(), OpenView::Default);
         let first = MouseEvent {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add Left and Right pane navigation and restore the Hosts and Details titles.
+
 - Open a one-off connection from the picker with Ctrl+N.
 - Give the host list and filter at least 24 columns by default when space permits.
 - Group the selected host’s views under Available connections.

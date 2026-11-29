@@ -114,6 +114,7 @@ that do not check out marked as invalid.
 | `↑` `↓`, `j` `k`, `g` `G` | Move |
 | `Enter` | Open the console's first view |
 | `Tab`, `Shift+Tab` | Switch between the host list and the views pane |
+| `←`, `→` | Focus the host filter or the Details pane, respectively |
 | `↑`, `↓`, then `Enter` in the views pane | Select and open a specific view |
 | `v` | Open its graphical view |
 | `s` | Open its text view |
