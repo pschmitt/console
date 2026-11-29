@@ -18,7 +18,7 @@ clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 flate2 = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 ironrdp = { version = "0.17", default-features = false, features = ["cliprdr", "connector", "core", "displaycontrol", "dvc", "graphics", "pdu", "session", "svc"] }
-ironrdp-tokio = "0.10"
+ironrdp-tokio = "0.12"
 libc = "0.2"
 ratatui = "0.30"
 serde = { version = "1", features = ["derive"] }
