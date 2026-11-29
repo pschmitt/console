@@ -4,6 +4,10 @@
 
 - Add `--vnc` as shorthand for `--view vnc`.
 - Use Shift+Alt+Q to quit the picker or any console view.
+- Keep OCI serial and OpenStack log views inside the TUI.
+- Return to the host list immediately when cancelling OCI setup.
+- Open the default view by double-clicking a host. Click a specific view or use Tab and Enter to open it.
+- Remove picker borders and show details beside the host list in short terminals.
 
 - Always replace conflicting OCI console connections, bound recovery time and report deletion failures directly.
 

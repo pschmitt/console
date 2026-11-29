@@ -65,7 +65,7 @@ impl Drop for RawMode {
 /// strings, the ESC 7/8 around a cursor probe) is dropped. `None` for a line
 /// with nothing left to show. Text such as `[  OK  ]`, `[   1.234]` or
 /// `[Install]` stays.
-fn clean_log_line(line: &str) -> Option<String> {
+fn clean_log_line(line: &str, keep_colours: bool) -> Option<String> {
     let mut line = line.strip_prefix("M[K").unwrap_or(line);
     // ESC M (reverse index) in front of systemd's status marks.
     if let Some(rest) = line.strip_prefix('M')
@@ -173,6 +173,9 @@ fn clean_log_line(line: &str) -> Option<String> {
     if visible.trim().is_empty() {
         return None;
     }
+    if !keep_colours {
+        return Some(visible);
+    }
     if colour {
         // A colour must not run on into the next line.
         out.push_str("\x1b[0m");
@@ -180,18 +183,66 @@ fn clean_log_line(line: &str) -> Option<String> {
     Some(out)
 }
 
+const LOG_LINES: u16 = 200;
+const LOG_INTERVAL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A background poller for the OpenStack log shown in the TUI. Dropping it
+/// cancels any in-flight query.
+pub struct LogTail {
+    results: std::sync::mpsc::Receiver<Result<Vec<String>, String>>,
+    _cancel: tokio::sync::oneshot::Sender<()>,
+}
+
+impl LogTail {
+    pub fn start(console: &OpenStackConsole) -> Result<Self> {
+        let options = console.options();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .context("cannot start the console log runtime")?;
+        let (sender, results) = std::sync::mpsc::sync_channel(1);
+        let (cancel, stopped) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new().name("console-log".into()).spawn(move || {
+            runtime.block_on(async {
+                tokio::select! {
+                    _ = stopped => {}
+                    _ = async {
+                        loop {
+                            let snapshot = crate::openstack::fetch_log(&options, LOG_LINES).await
+                                .map(|text| text.replace('\r', "\n").lines()
+                                    .filter_map(|line| clean_log_line(line, false)).collect())
+                                .map_err(|error| error.to_string());
+                            if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = sender.try_send(snapshot) {
+                                break;
+                            }
+                            tokio::time::sleep(LOG_INTERVAL).await;
+                        }
+                    } => {}
+                }
+            });
+            runtime.shutdown_background();
+        }).context("cannot start the console log poller")?;
+        Ok(Self {
+            results,
+            _cancel: cancel,
+        })
+    }
+
+    pub fn poll(&self) -> Option<Result<Vec<String>, String>> {
+        self.results.try_recv().ok()
+    }
+}
+
 /// Show the server's console log, and what is added to it, until killed.
 async fn stream_log(console: &OpenStackConsole) -> i32 {
     use std::io::Write;
-    const LINES: u16 = 200;
-    const EVERY: std::time::Duration = std::time::Duration::from_secs(3);
     let opts = console.options();
     // Output only: the dashboard keeps the keyboard, and nothing typed shows.
     crate::progress::read_only();
     let mut prev = String::new();
     let mut failures = 0;
     loop {
-        match crate::openstack::fetch_log(&opts, LINES).await {
+        match crate::openstack::fetch_log(&opts, LOG_LINES).await {
             Ok(text) => {
                 if failures == 0 && prev.is_empty() {
                     crate::progress::ready();
@@ -203,7 +254,7 @@ async fn stream_log(console: &OpenStackConsole) -> i32 {
                     .replace("\r\n", "\n")
                     .replace('\r', "\n")
                     .lines()
-                    .filter_map(clean_log_line)
+                    .filter_map(|line| clean_log_line(line, true))
                     .collect::<Vec<_>>()
                     .join("\n");
                 let old: Vec<&str> = prev.lines().collect();
@@ -224,7 +275,7 @@ async fn stream_log(console: &OpenStackConsole) -> i32 {
                 }
             }
         }
-        tokio::time::sleep(EVERY).await;
+        tokio::time::sleep(LOG_INTERVAL).await;
     }
 }
 
@@ -405,7 +456,11 @@ mod tests {
 
     #[test]
     fn console_log_lines_keep_their_colours_and_lose_other_controls() {
-        let c = |l: &str| clean_log_line(l);
+        let c = |l: &str| clean_log_line(l, true);
+        assert_eq!(
+            clean_log_line("\x1b[31mred\x1b[0m", false).as_deref(),
+            Some("red")
+        );
         assert_eq!(
             c("[[0;32m  OK  [0m] Started [0;1;39mfoo[0m.").as_deref(),
             Some("[\x1b[0;32m  OK  \x1b[0m] Started \x1b[0;1;39mfoo\x1b[0m.\x1b[0m")

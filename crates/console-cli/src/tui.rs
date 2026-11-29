@@ -9,6 +9,8 @@ use base64::Engine as _;
 
 use anyhow::Result;
 use console_core::config::{Config, Console, Target, View};
+use console_core::endpoint::OpenStackConsole;
+use console_core::serial::LogMode;
 use console_core::viewer::{KeyHints, PaneOptions, Viewer, loading_screen, render_loading};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
@@ -19,9 +21,11 @@ use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
 
 mod keys;
+mod log;
+mod serial;
 use keys::{Action, Keys};
 
 /// The terminal in TUI mode, with the mouse; restored when dropped.
@@ -61,11 +65,13 @@ impl Drop for Screen {
 }
 
 /// What the viewer screen ended with.
+#[derive(Clone, Copy)]
 enum Exit {
     /// The user left (Ctrl+]).
     Back,
     /// The user asked for another view (F6).
     Next,
+    Restart,
     Quit,
 }
 
@@ -76,21 +82,61 @@ pub fn show(
     settings: &console_core::config::TuiSettings,
     fullscreen: bool,
 ) -> Result<i32> {
-    if !view.target.graphical() {
+    if !view.target.graphical() && openstack_log(view).is_none() {
         return crate::run::external(console, view);
     }
     let keys = Keys::new(&settings.keys)?;
     let mut screen = Screen::enter();
-    let more = console.views.len() > 1;
-    let exit = viewer_loop(&mut screen, console, view, more, &keys, fullscreen)?;
-    drop(screen);
-    if let Exit::Next = exit {
-        let i = console.views.iter().position(|v| v == view).unwrap_or(0);
-        let next = &console.views[(i + 1) % console.views.len()];
-        crate::run::unlock_view(next, crate::run::unlock_rbw)?;
-        return show(console, next, settings, fullscreen);
+    let mut view = view;
+    loop {
+        let more = console.views.len() > 1;
+        let exit = if let Some(endpoint) = openstack_log(view) {
+            log::show(&mut screen, &console.name, endpoint, more, &keys)?
+        } else if matches!(view.target, Target::OciSerial(_)) {
+            oci_serial(&mut screen, console, view, &keys)?
+        } else if view.target.graphical() {
+            viewer_loop(&mut screen, console, view, more, &keys, fullscreen)?
+        } else {
+            return screen.suspend(|| crate::run::external(console, view));
+        };
+        match exit {
+            Exit::Back | Exit::Quit => return Ok(0),
+            Exit::Restart => {}
+            Exit::Next => {
+                let i = console
+                    .views
+                    .iter()
+                    .position(|candidate| candidate == view)
+                    .unwrap_or(0);
+                view = &console.views[(i + 1) % console.views.len()];
+                crate::run::unlock_view(view, |rbw| {
+                    screen.suspend(|| crate::run::unlock_rbw(rbw))
+                })?;
+            }
+        }
     }
-    Ok(0)
+}
+
+fn openstack_log(view: &View) -> Option<&OpenStackConsole> {
+    match &view.target {
+        Target::OpenstackSerial {
+            console,
+            mode: LogMode::Log,
+        } => Some(console),
+        _ => None,
+    }
+}
+
+fn view_exit(keys: &Keys, key: KeyEvent, more: bool) -> Option<Exit> {
+    if keys.is(Action::Quit, key) {
+        Some(Exit::Quit)
+    } else if keys.is(Action::Detach, key) {
+        Some(Exit::Back)
+    } else if more && keys.is(Action::Next, key) {
+        Some(Exit::Next)
+    } else {
+        None
+    }
 }
 
 const DOUBLE_ESCAPE_WINDOW: Duration = Duration::from_millis(350);
@@ -211,78 +257,79 @@ fn viewer_loop(
         }
     };
     viewer.release();
-    viewer.shutdown(!matches!(exit, Exit::Quit));
+    viewer.shutdown(matches!(exit, Exit::Next));
     Ok(exit)
 }
 
-/// Keep the picker on screen during OCI setup. OpenSSH still owns the
-/// terminal once the serial connection is ready.
-fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) -> Result<i32> {
+/// Run OCI setup and the attached SSH session inside the same TUI.
+fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) -> Result<Exit> {
     let Target::OciSerial(opts) = &view.target else {
-        return screen.suspend(|| crate::run::external(console, view));
+        anyhow::bail!("not an OCI serial view");
     };
     if console.read_only {
-        return crate::run::external(console, view);
+        anyhow::bail!(
+            "{}: the OCI serial console cannot be opened read-only",
+            console.name
+        );
     }
 
     let started = Instant::now();
     let last_draw = Cell::new(None);
-    let cancelled = Cell::new(false);
+    let transition = Cell::new(None);
     let note = RefCell::new(String::new());
     let screen = RefCell::new(screen);
+    let more = console.views.len() > 1;
     let heading = format!("Opening the OCI serial console · {}", console.name);
-    let result = console_core::oci::run_with_progress(
+    let result = console_core::oci::run_with_terminal(
         opts,
         &|| {
-            let mut cancel = false;
             if event::poll(Duration::ZERO)?
                 && let Event::Key(key) = event::read()?
                 && key.kind == KeyEventKind::Press
             {
-                if keys.is(Action::Quit, key) {
-                    return Err(console_core::terminal::Quit.into());
+                let exit = if is_interrupt(key) || key.code == KeyCode::Esc {
+                    Some(Exit::Back)
+                } else if keys.is(Action::Restart, key) {
+                    Some(Exit::Restart)
+                } else {
+                    view_exit(keys, key, more)
+                };
+                if let Some(exit) = exit {
+                    transition.set(Some(exit));
+                    anyhow::bail!("OCI console setup cancelled");
                 }
-                cancel = is_interrupt(key) || keys.is(Action::Detach, key);
-            }
-            if cancel {
-                cancelled.set(true);
-                note.replace("Cancelling the console connection".into());
             }
             let now = Instant::now();
-            if cancel
-                || last_draw
-                    .get()
-                    .is_none_or(|last| now - last >= Duration::from_millis(100))
+            if last_draw
+                .get()
+                .is_none_or(|last| now - last >= Duration::from_millis(100))
             {
                 last_draw.set(Some(now));
                 screen.borrow_mut().terminal().draw(|frame| {
                     let mut lines = loading_screen(&heading, &note.borrow(), started.elapsed(), "");
                     lines.truncate(4);
-                    if !cancel {
-                        lines.push(Line::from("Ctrl+C cancels".dim()));
-                    }
+                    lines.push(Line::from("Ctrl+C cancels".dim()));
                     render_loading(frame, frame.area(), lines);
                 })?;
-            }
-            if cancel {
-                anyhow::bail!("OCI console setup cancelled");
             }
             Ok(())
         },
         &|status| {
             note.replace(status.to_owned());
         },
-        &|| screen.borrow_mut().leave(),
+        &|command| {
+            let (exit, status) =
+                serial::show(&mut screen.borrow_mut(), &console.name, command, more, keys)?;
+            transition.set(Some(exit));
+            Ok(status)
+        },
     );
-    let screen = screen.into_inner();
-    if screen.0.is_none()
-        && !result
-            .as_ref()
-            .is_err_and(|e| e.is::<console_core::terminal::Quit>())
-    {
-        *screen = Screen::enter();
+    match (transition.get(), result) {
+        (Some(exit), Err(_)) => Ok(exit),
+        (exit, Ok(0)) => Ok(exit.unwrap_or(Exit::Back)),
+        (_, Ok(code)) => anyhow::bail!("OCI serial console exited with status {code}"),
+        (_, Err(error)) => Err(error),
     }
-    if cancelled.get() { Ok(0) } else { result }
 }
 
 struct BracketedPaste(bool);
@@ -324,6 +371,14 @@ struct Row {
     console: Result<Console, String>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OpenView {
+    Default,
+    Graphical,
+    Text,
+    View(usize),
+}
+
 struct Picker {
     rows: Vec<Row>,
     filter: String,
@@ -335,6 +390,9 @@ struct Picker {
     icons: bool,
     search_area: Rect,
     list_area: Rect,
+    view_area: Rect,
+    view_offset: usize,
+    focused_view: Option<usize>,
     last_click: Option<(usize, Instant)>,
 }
 
@@ -367,6 +425,9 @@ impl Picker {
             icons: crate::icons::enabled(),
             search_area: Rect::default(),
             list_area: Rect::default(),
+            view_area: Rect::default(),
+            view_offset: 0,
+            focused_view: None,
             last_click: None,
         }
     }
@@ -398,6 +459,14 @@ impl Picker {
     }
 
     fn step(&mut self, by: isize) {
+        if let Some(index) = self.focused_view {
+            let maximum = self
+                .selected()
+                .and_then(|row| self.rows[row].console.as_ref().ok())
+                .map_or(0, |console| console.views.len().saturating_sub(1));
+            self.focused_view = Some(index.saturating_add_signed(by).min(maximum));
+            return;
+        }
         let n = self.visible().len();
         if n == 0 {
             self.state.select(None);
@@ -408,104 +477,144 @@ impl Picker {
             .select(Some((cur + by).clamp(0, n as isize - 1) as usize));
     }
 
+    fn toggle_focus(&mut self) {
+        self.filtering = false;
+        self.focused_view = (self.focused_view.is_none()
+            && self
+                .selected()
+                .is_some_and(|index| self.rows[index].console.is_ok()))
+        .then_some(0);
+    }
+
+    fn open_focused(&self) -> OpenView {
+        self.focused_view.map_or(OpenView::Default, OpenView::View)
+    }
+
     /// A double click activates a row. All other mouse gestures stay in the picker.
-    fn mouse(&mut self, event: MouseEvent) -> bool {
+    fn mouse(&mut self, event: MouseEvent) -> Option<OpenView> {
         let point = Position::new(event.column, event.row);
         if self.help {
             if event.kind == MouseEventKind::Down(MouseButton::Left) {
                 self.help = false;
             }
-            return false;
+            return None;
         }
         if self.search_area.contains(point) && event.kind == MouseEventKind::Down(MouseButton::Left)
         {
             self.last_click = None;
+            self.focused_view = None;
             self.filtering = true;
             self.status.clear();
-            return false;
+            return None;
+        }
+        if self.view_area.contains(point) && event.kind == MouseEventKind::Down(MouseButton::Left) {
+            let index = self.view_offset + usize::from(point.y - self.view_area.y);
+            self.filtering = false;
+            self.last_click = None;
+            self.focused_view = Some(index);
+            return Some(OpenView::View(index));
         }
         if !self.list_area.contains(point) {
-            self.last_click = None;
-            return false;
+            if matches!(
+                event.kind,
+                MouseEventKind::Down(_) | MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+            ) {
+                self.last_click = None;
+            }
+            return None;
         }
         match event.kind {
-            MouseEventKind::ScrollUp => self.step(-1),
-            MouseEventKind::ScrollDown => self.step(1),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                self.focused_view = None;
+                self.step(if event.kind == MouseEventKind::ScrollUp {
+                    -1
+                } else {
+                    1
+                });
+            }
             MouseEventKind::Down(MouseButton::Left) => {
                 let row = self.state.offset() + usize::from(point.y - self.list_area.y);
                 let Some(index) = self.visible().get(row).copied() else {
                     self.last_click = None;
-                    return false;
+                    return None;
                 };
                 self.filtering = false;
+                self.focused_view = None;
                 self.state.select(Some(row));
                 let now = Instant::now();
                 if self.last_click.take().is_some_and(|(previous, time)| {
                     previous == index && now.duration_since(time) < Duration::from_millis(400)
                 }) {
-                    return true;
+                    return Some(OpenView::Default);
                 }
                 self.last_click = Some((index, now));
-                return false;
+                return None;
             }
-            _ => return false,
+            _ => return None,
         }
         self.last_click = None;
-        false
+        None
     }
 
     fn draw(&mut self, f: &mut ratatui::Frame, keys: &Keys) {
         let area = f.area();
-        let [header_area, body, status] = Layout::vertical([
-            Constraint::Length(3),
-            Constraint::Min(1),
-            Constraint::Length(2),
+        let chrome = u16::from(area.height >= 3);
+        let footer = chrome + u16::from(!self.status.is_empty() && area.height >= 8);
+        let [header, body, status] = Layout::vertical([
+            Constraint::Length(chrome),
+            Constraint::Min(0),
+            Constraint::Length(footer),
         ])
         .areas(area);
         let visible = self.visible();
         self.list_area = Rect::default();
-        let search = if self.filter.is_empty() && !self.filtering {
-            "Search by name, provider, or description".into()
+        self.view_area = Rect::default();
+        self.view_offset = 0;
+        self.search_area = header;
+        let search = if self.filtering {
+            format!("  / {}▏", self.filter)
+        } else if self.filter.is_empty() {
+            "  / search".into()
         } else {
-            format!("{}▏", self.filter)
+            format!("  / {}", self.filter)
         };
-        let header = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .title(Line::from(vec![
-                Span::raw(" Console ").bold().cyan(),
-                Span::raw(format!(
-                    " {} / {} consoles ",
-                    visible.len(),
-                    self.rows.len()
-                ))
-                .dim(),
-                if self.read_only {
-                    Span::raw(" Read-only ").yellow()
-                } else {
-                    Span::raw("")
-                },
-            ]));
-        self.search_area = header.inner(header_area);
         f.render_widget(
-            Paragraph::new(search)
-                .block(header)
-                .style(if self.filtering {
-                    Style::new().fg(Color::White)
+            Line::from(vec![
+                Span::raw(" Console").bold().cyan(),
+                Span::raw(format!(" {}/{}", visible.len(), self.rows.len())).dim(),
+                Span::raw(if self.read_only { "  read-only" } else { "" }).yellow(),
+                Span::raw(search).style(if self.filtering {
+                    Style::new().bold()
                 } else {
                     Style::new().dim()
                 }),
-            header_area,
+            ]),
+            header,
         );
-        let (list_area, detail_area) = if body.width >= 76 {
+
+        let selected = self.selected();
+        let side = body.width >= 76 || (body.height < 12 && body.width >= 34);
+        let stacked = !side && body.height >= 12;
+        let (list_area, details, separator) = if selected.is_none() {
+            (body, None, Borders::NONE)
+        } else if side {
             let [list, detail] =
                 Layout::horizontal([Constraint::Fill(3), Constraint::Fill(2)]).areas(body);
-            (list, Some(detail))
-        } else if body.height >= 12 {
+            (list, Some(detail), Borders::LEFT)
+        } else if stacked {
+            let detail_height = selected
+                .and_then(|i| self.rows[i].console.as_ref().ok())
+                .map_or(4, |c| {
+                    2 + c.views.len() as u16 + u16::from(c.description.is_some())
+                });
             let [list, detail] =
-                Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(body);
-            (list, Some(detail))
+                Layout::vertical([Constraint::Min(3), Constraint::Length(detail_height)])
+                    .areas(body);
+            (list, Some(detail), Borders::TOP)
+        } else if self.focused_view.is_some() {
+            (Rect::default(), Some(body), Borders::NONE)
         } else {
-            (body, None)
+            (body, None, Borders::NONE)
         };
         if self.help {
             let rows = keys
@@ -517,16 +626,14 @@ impl Picker {
                     ])
                 })
                 .collect::<Vec<_>>();
-            f.render_widget(
-                Paragraph::new(rows).block(panel(" Key bindings ", Color::Cyan)),
-                body,
-            );
+            f.render_widget(Paragraph::new(rows), body);
         } else {
             let items = visible
                 .iter()
                 .map(|&i| {
                     let row = &self.rows[i];
                     let mut spans = Vec::new();
+                    let wide = list_area.width >= 30;
                     let width = if self.icons { 12 } else { 10 };
                     match &row.console {
                         Ok(c) => {
@@ -537,9 +644,14 @@ impl Picker {
                                 );
                                 spans.push(Span::raw(" "));
                             }
-                            spans.push(Span::raw(format!("{:10}", c.kind.as_str())));
+                            if wide {
+                                spans.push(Span::raw(format!("{:10}", c.kind.as_str())));
+                            }
                         }
-                        Err(_) => spans.push(Span::raw(format!("{:width$}", "invalid")).red()),
+                        Err(_) if wide => {
+                            spans.push(Span::raw(format!("{:width$}", "invalid")).red())
+                        }
+                        Err(_) => spans.push(Span::raw("! ").red()),
                     }
                     spans.push(Span::raw(row.name.as_str()).bold());
                     ListItem::new(Line::from(spans))
@@ -551,60 +663,94 @@ impl Picker {
                 } else {
                     "No consoles match this search."
                 };
-                f.render_widget(
-                    Paragraph::new(empty)
-                        .wrap(Wrap { trim: true })
-                        .block(panel(" Consoles ", Color::DarkGray)),
-                    list_area,
-                );
-            } else {
-                let border = panel(" Consoles ", Color::Cyan);
-                self.list_area = border.inner(list_area);
+                f.render_widget(Paragraph::new(empty).wrap(Wrap { trim: true }), list_area);
+            } else if !list_area.is_empty() {
+                self.list_area = list_area;
                 let list = List::new(items)
-                    .block(border)
-                    .highlight_symbol("▌ ")
-                    .highlight_style(Style::new().bg(Color::Rgb(31, 48, 65)));
+                    .highlight_symbol(if self.focused_view.is_none() {
+                        "▌ "
+                    } else {
+                        "  "
+                    })
+                    .highlight_style(Style::new().bg(Color::Rgb(31, 48, 65)).bold());
                 f.render_stateful_widget(list, list_area, &mut self.state);
             }
-            if let (Some(area), Some(i)) = (detail_area, self.selected()) {
+            if let (Some(area), Some(i)) = (details, selected) {
                 let row = &self.rows[i];
-                let (lines, accent) = match &row.console {
+                let accent = match &row.console {
+                    Ok(_) if self.focused_view.is_some() => Color::Cyan,
+                    Ok(_) => Color::DarkGray,
+                    Err(_) => Color::Red,
+                };
+                let divider = Block::new()
+                    .borders(separator)
+                    .border_style(Style::new().fg(accent));
+                let inner = divider.inner(area);
+                f.render_widget(divider, area);
+                match &row.console {
                     Ok(c) => {
-                        let mut lines = vec![Line::from(row.name.as_str()).bold()];
-                        if let Some(description) = &c.description {
-                            lines.push(Line::from(description.as_str()).dim());
-                        }
-                        lines.push(Line::from(""));
-                        for (i, view) in c.views.iter().enumerate() {
-                            lines.push(Line::from(vec![
-                                Span::raw(if i == 0 { "● " } else { "○ " }).cyan(),
-                                Span::raw(view.kind.as_str()),
-                                if i == 0 {
-                                    Span::raw("   default").dim()
+                        let available = inner.height.saturating_sub(c.views.len() as u16);
+                        let heading = available.min(1 + u16::from(c.description.is_some()));
+                        let [header, views, footer] = Layout::vertical([
+                            Constraint::Length(heading),
+                            Constraint::Length(c.views.len() as u16),
+                            Constraint::Min(0),
+                        ])
+                        .areas(inner);
+                        let heading = [
+                            Line::from(row.name.as_str()).bold().fg(
+                                if self.focused_view.is_some() {
+                                    Color::Cyan
                                 } else {
-                                    Span::raw("")
+                                    Color::Reset
                                 },
-                            ]));
-                        }
+                            ),
+                            Line::from(c.description.as_deref().unwrap_or_default()).dim(),
+                        ];
+                        f.render_widget(Paragraph::new(heading.to_vec()), header);
+                        self.view_area = views;
+                        self.view_offset = self.focused_view.map_or(0, |index| {
+                            (index + 1).saturating_sub(usize::from(views.height))
+                        });
+                        let lines = c
+                            .views
+                            .iter()
+                            .enumerate()
+                            .skip(self.view_offset)
+                            .map(|(i, view)| {
+                                let line = Line::from(vec![
+                                    Span::raw(if i == 0 { "● " } else { "○ " }).cyan(),
+                                    Span::raw(view.kind.as_str()),
+                                    if i == 0 {
+                                        Span::raw("   default").dim()
+                                    } else {
+                                        Span::raw("")
+                                    },
+                                ]);
+                                if self.focused_view == Some(i) {
+                                    line.style(Style::new().bg(Color::Rgb(31, 48, 65)).bold())
+                                } else {
+                                    line
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        f.render_widget(Paragraph::new(lines), views);
                         if c.read_only {
-                            lines.push(Line::from("Read-only").yellow());
+                            f.render_widget(
+                                Paragraph::new(Line::from("Read-only").yellow()),
+                                footer,
+                            );
                         }
-                        (lines, Color::DarkGray)
                     }
-                    Err(error) => (
-                        vec![
+                    Err(error) => f.render_widget(
+                        Paragraph::new(vec![
                             Line::from(row.name.as_str()).bold(),
                             Line::from(error.as_str()).red(),
-                        ],
-                        Color::Red,
+                        ])
+                        .wrap(Wrap { trim: true }),
+                        inner,
                     ),
-                };
-                f.render_widget(
-                    Paragraph::new(lines)
-                        .wrap(Wrap { trim: true })
-                        .block(panel(" Selected console ", accent)),
-                    area,
-                );
+                }
             }
         }
         let shortcuts = [
@@ -619,18 +765,22 @@ impl Picker {
             Line::from("Enter apply  ·  Esc clear").dim()
         } else {
             Line::from(
-                shortcuts
+                [Span::raw("Tab").cyan().bold(), Span::raw(" panes   ").dim()]
                     .into_iter()
-                    .filter_map(|(action, label)| {
-                        let key = keys.hint(action);
-                        (!key.is_empty()).then(|| {
-                            [
-                                Span::raw(key).cyan().bold(),
-                                Span::raw(format!(" {label}   ")).dim(),
-                            ]
-                        })
-                    })
-                    .flatten()
+                    .chain(
+                        shortcuts
+                            .into_iter()
+                            .filter_map(|(action, label)| {
+                                let key = keys.hint(action);
+                                (!key.is_empty()).then(|| {
+                                    [
+                                        Span::raw(key).cyan().bold(),
+                                        Span::raw(format!(" {label}   ")).dim(),
+                                    ]
+                                })
+                            })
+                            .flatten(),
+                    )
                     .collect::<Vec<_>>(),
             )
         };
@@ -639,14 +789,6 @@ impl Picker {
             status,
         );
     }
-}
-
-fn panel(title: &str, accent: Color) -> Block<'_> {
-    Block::new()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(accent))
-        .title(title)
 }
 
 fn is_interrupt(key: KeyEvent) -> bool {
@@ -660,8 +802,8 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let mut screen = Screen::enter();
     'picker: loop {
         screen.terminal().draw(|f| picker.draw(f, &keys))?;
-        let want = match event::read()? {
-            Event::Mouse(mouse) if picker.mouse(mouse) => None,
+        let action = match event::read()? {
+            Event::Mouse(mouse) => picker.mouse(mouse),
             Event::Key(k) if k.kind == KeyEventKind::Press => {
                 picker.last_click = None;
                 if keys.is(Action::Quit, k) || is_interrupt(k) {
@@ -669,6 +811,10 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                 }
                 if picker.help {
                     picker.help = false;
+                    continue;
+                }
+                if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
+                    picker.toggle_focus();
                     continue;
                 }
                 if picker.filtering {
@@ -710,24 +856,27 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     picker.step(isize::MAX / 2);
                     continue;
                 } else if keys.is(Action::Filter, k) {
+                    picker.focused_view = None;
                     picker.filtering = true;
                     picker.status.clear();
                     continue;
                 } else if keys.is(Action::Help, k) {
+                    picker.focused_view = None;
                     picker.help = true;
                     continue;
                 } else if keys.is(Action::Open, k) {
-                    None
+                    Some(picker.open_focused())
                 } else if keys.is(Action::Graphical, k) {
-                    Some(true)
+                    Some(OpenView::Graphical)
                 } else if keys.is(Action::Text, k) {
-                    Some(false)
+                    Some(OpenView::Text)
                 } else {
                     continue;
                 }
             }
             _ => continue,
         };
+        let Some(action) = action else { continue };
         let Some(i) = picker.selected() else { continue };
         let mut console = match &picker.rows[i].console {
             Ok(c) => c.clone(),
@@ -739,18 +888,19 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
         if picker.read_only {
             force_read_only(&mut console);
         }
-        let index = match want {
-            None => Some(0),
-            Some(graphical) => console
+        let index = match action {
+            OpenView::Default => Some(0),
+            OpenView::View(index) => Some(index),
+            OpenView::Graphical | OpenView::Text => console
                 .views
                 .iter()
-                .position(|v| v.target.graphical() == graphical),
+                .position(|v| v.target.graphical() == (action == OpenView::Graphical)),
         };
         let Some(index) = index else {
             picker.status = format!(
                 "{} has no {} view",
                 console.name,
-                if want == Some(true) {
+                if action == OpenView::Graphical {
                     "graphical"
                 } else {
                     "text"
@@ -775,18 +925,19 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
         let result = crate::run::session(&console, || {
             let mut view = console.views[index].clone();
             loop {
-                if !view.target.graphical() {
-                    break oci_serial(&mut screen, &console, &view, &keys);
-                }
-                match viewer_loop(
-                    &mut screen,
-                    &console,
-                    &view,
-                    console.views.len() > 1,
-                    &keys,
-                    fullscreen,
-                )? {
+                let more = console.views.len() > 1;
+                let exit = if let Some(endpoint) = openstack_log(&view) {
+                    log::show(&mut screen, &console.name, endpoint, more, &keys)?
+                } else if matches!(view.target, Target::OciSerial(_)) {
+                    oci_serial(&mut screen, &console, &view, &keys)?
+                } else if view.target.graphical() {
+                    viewer_loop(&mut screen, &console, &view, more, &keys, fullscreen)?
+                } else {
+                    break screen.suspend(|| crate::run::external(&console, &view));
+                };
+                match exit {
                     Exit::Back => break Ok(0),
+                    Exit::Restart => {}
                     Exit::Quit => {
                         quit = true;
                         break Ok(0);
@@ -938,15 +1089,76 @@ host = "10.9.9.9"
             row: 4,
             modifiers: KeyModifiers::NONE,
         };
-        assert!(!picker.mouse(click));
+        assert_eq!(picker.mouse(click), None);
         assert_eq!(picker.selected(), Some(1));
-        assert!(picker.mouse(click));
+        assert_eq!(
+            picker.mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                ..click
+            }),
+            None
+        );
+        assert_eq!(picker.mouse(click), Some(picker.open_focused()));
         let scroll = MouseEvent {
             kind: MouseEventKind::ScrollDown,
             ..click
         };
-        assert!(!picker.mouse(scroll));
+        assert_eq!(picker.mouse(scroll), None);
         assert_eq!(picker.selected(), Some(2));
+    }
+
+    #[test]
+    fn detail_pane_focus_and_mouse_address_the_exact_view() {
+        use ratatui::backend::TestBackend;
+        let mut picker = Picker::new(&config(), false);
+        picker.step(2);
+        let keys = Keys::new(&Default::default()).unwrap();
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 25)).unwrap();
+        terminal.draw(|f| picker.draw(f, &keys)).unwrap();
+        let host = picker.selected();
+        assert_eq!(picker.open_focused(), OpenView::Default);
+        picker.toggle_focus();
+        assert_eq!(picker.open_focused(), OpenView::View(0));
+        picker.step(1);
+        assert_eq!(picker.selected(), host);
+        assert_eq!(picker.open_focused(), OpenView::View(1));
+        picker.toggle_focus();
+        assert_eq!(picker.open_focused(), OpenView::Default);
+        assert_eq!(
+            picker.mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: picker.view_area.x,
+                row: picker.view_area.y + 1,
+                modifiers: KeyModifiers::NONE,
+            }),
+            Some(OpenView::View(1))
+        );
+    }
+
+    #[test]
+    fn short_picker_places_details_beside_the_list_and_compact_picker_can_switch_panes() {
+        use ratatui::backend::TestBackend;
+        let keys = Keys::new(&Default::default()).unwrap();
+        let mut picker = Picker::new(&config(), false);
+        picker.step(2);
+        for (width, height, side) in [(50, 9, true), (50, 25, false)] {
+            let mut terminal = ratatui::Terminal::new(TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
+            assert!(!picker.list_area.is_empty() && !picker.view_area.is_empty());
+            if side {
+                assert!(picker.view_area.x >= picker.list_area.right());
+            } else {
+                assert!(picker.view_area.y >= picker.list_area.bottom());
+            }
+        }
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(28, 8)).unwrap();
+        terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
+        assert!(picker.view_area.is_empty());
+        picker.toggle_focus();
+        terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
+        assert!(picker.list_area.is_empty());
+        assert!(!picker.view_area.is_empty());
+        assert_eq!(picker.open_focused(), OpenView::View(0));
     }
 
     #[test]

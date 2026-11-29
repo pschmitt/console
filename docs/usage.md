@@ -73,12 +73,19 @@ Serial consoles, console logs and commands run in the current terminal.
 - **OpenStack**: `Ctrl+]` detaches. With `--read-only`, nothing typed is
   sent except the detach key. The `auto` view falls back to the console
   log when the server has no serial console.
-- **OCI**: an SSH session. `Shift+Alt+Q` quits Console and `~.` disconnects the session. It cannot be opened read-only.
+- **OCI**: an SSH session. Inside the TUI, `Ctrl+]` returns to the picker,
+  `F6` switches views, and `Ctrl+R` reconnects. In a standalone SSH session,
+  `~.` disconnects. OCI serial cannot be opened read-only.
 - **Command**: runs with `sh -c` until it exits. It cannot be opened read-only because the command controls the terminal.
 
-From the picker, OCI serial setup shows progress and accepts `Ctrl+C` to cancel.
+From the picker, `Ctrl+C` or `Esc` during OCI setup returns immediately.
+Console cleans up a pending connection in the background.
 Open the graphical OCI console with `console --vnc NAME` or press `v` on
 the OCI entry in the picker.
+
+An explicit OpenStack `log` view stays in the TUI and refreshes every three
+seconds. Scroll with the arrow keys, Page Up and Page Down, or the mouse.
+`Ctrl+R` refreshes immediately, `Ctrl+]` or `Esc` goes back, and `F6` switches views.
 
 Direct `rbw get …` commands used for a password or OCI identity trigger an interactive
 `rbw unlock` if the vault is locked.
@@ -106,6 +113,8 @@ that do not check out marked as invalid.
 | --- | --- |
 | `↑` `↓`, `j` `k`, `g` `G` | Move |
 | `Enter` | Open the console's first view |
+| `Tab`, `Shift+Tab` | Switch between the host list and the views pane |
+| `↑`, `↓`, then `Enter` in the views pane | Select and open a specific view |
 | `v` | Open its graphical view |
 | `s` | Open its text view |
 | `/` | Filter by name or description (`Enter` keeps it, `Esc` clears it) |
@@ -113,11 +122,13 @@ that do not check out marked as invalid.
 | `Shift+Alt+Q` | Quit Console from the picker or a console view |
 | `?` | Show the current key bindings |
 
-Click a row to select it, double-click to open its default view, or scroll
-with the wheel. Click the search field to start filtering.
+Click a host to select it, double-click it to open its default view, or click
+a view in the views pane to open that view. The picker puts the panels side by
+side in short terminals and lets Tab switch panels when only one fits.
+Click the search field to start filtering.
 
-A text console takes over the terminal and the picker comes back when it
-ends. `console tui --read-only` opens every console read-only.
+OCI serial and OpenStack log views stay inside the picker terminal.
+`console tui --read-only` opens consoles that support read-only mode.
 
 ## Listing
 

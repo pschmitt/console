@@ -108,12 +108,36 @@ pub fn run_with_progress(
     status: &dyn Fn(&str),
     ready: &dyn Fn(),
 ) -> Result<i32> {
+    let run_terminal = |command| {
+        ready();
+        run_attached(command)
+    };
     run_serial(
         opts,
         Some(SerialProgress {
             poll,
             status,
-            ready,
+            run_terminal: &run_terminal,
+            detached_cleanup: false,
+        }),
+    )
+}
+
+/// Run OCI setup and give the configured SSH command to an embedded terminal.
+/// Returning from the callback releases the OCI connection in the background.
+pub fn run_with_terminal(
+    opts: &Options,
+    poll: &dyn Fn() -> Result<()>,
+    status: &dyn Fn(&str),
+    run_terminal: &dyn Fn(Command) -> Result<i32>,
+) -> Result<i32> {
+    run_serial(
+        opts,
+        Some(SerialProgress {
+            poll,
+            status,
+            run_terminal,
+            detached_cleanup: true,
         }),
     )
 }
@@ -121,7 +145,8 @@ pub fn run_with_progress(
 struct SerialProgress<'a> {
     poll: &'a dyn Fn() -> Result<()>,
     status: &'a dyn Fn(&str),
-    ready: &'a dyn Fn(),
+    run_terminal: &'a dyn Fn(Command) -> Result<i32>,
+    detached_cleanup: bool,
 }
 
 fn run_serial(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
@@ -975,6 +1000,18 @@ impl Supervisor {
         }
     }
 
+    /// Close the helper's lifetime pipe immediately. The helper owns cleanup
+    /// and survives the app. Reap it and hold the public key while it finishes.
+    fn finish_in_background(mut self, identity: ResolvedIdentity) {
+        drop(self.stdin.take());
+        let _ = thread::Builder::new()
+            .name("console-oci-cleanup".into())
+            .spawn(move || {
+                let _ = self.child.wait();
+                drop(identity);
+            });
+    }
+
     /// End of the session: have the connection deleted (kept, with `keep`),
     /// and wait for that, not for long after a signal. The helper does the
     /// job in any case, also when we are gone before it is done.
@@ -1393,20 +1430,28 @@ fn session(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
         let console = parse_connection_string(&connstr, &id, &target.id)?;
         let ssh_bin = opts.ssh_bin.clone().unwrap_or_else(|| PathBuf::from("ssh"));
         let args = ssh_args(&console, &ssh_bin.to_string_lossy(), &identity.key);
-        if let Some(ui) = ui {
-            (ui.ready)();
-        }
         setup_keys.borrow_mut().take();
         handed_off = true;
-        crate::progress::ready();
-        eprintln!("oci: serial console: Shift+Alt+Q quits, ~. disconnects");
         let mut command = Command::new(ssh_bin);
         command.args(args);
-        terminal::run(command)
+        match &ui {
+            Some(ui) => (ui.run_terminal)(command),
+            None => run_attached(command),
+        }
     })();
     let interrupted = matches!(&result, Err(e) if e.downcast_ref::<Interrupted>().is_some());
-    owner.finish(interrupted || !handed_off);
+    if ui.is_some_and(|ui| ui.detached_cleanup || !handed_off) {
+        owner.finish_in_background(identity);
+    } else {
+        owner.finish(interrupted || !handed_off);
+    }
     result
+}
+
+fn run_attached(command: Command) -> Result<i32> {
+    crate::progress::ready();
+    eprintln!("oci: serial console: Shift+Alt+Q quits, ~. disconnects");
+    terminal::run(command)
 }
 
 #[cfg(test)]
@@ -1675,6 +1720,9 @@ case "$*" in
       exit 1
     fi
     if [ -f '{d}/create_sleep' ]; then sleep "$(cat '{d}/create_sleep')"; fi
+    if [ -f '{d}/hold_create' ]; then
+      while [ ! -f '{d}/release_create' ]; do sleep 0.05; done
+    fi
     touch '{d}/create_done'
     if [ -f '{d}/create_fail' ]; then cat '{d}/create_fail' >&2; exit 1; fi
     if [ -f '{d}/create_out' ]; then cat '{d}/create_out'; exit 0; fi
@@ -1784,7 +1832,37 @@ esac
         );
         assert_eq!(result.unwrap_err().to_string(), "cancelled by fixture");
         assert!(fx.ssh_args().is_none());
-        assert_eq!(fx.deletes().len(), 1);
+        assert!(eventually(|| fx.deletes().len() == 1));
+    }
+
+    #[test]
+    fn picker_cancel_returns_while_oci_is_still_creating_the_connection() {
+        let fx = fixture(&good(), instances(), "exit 0");
+        fx.write("hold_create", "");
+        let started = Instant::now();
+        let result = run_with_progress(
+            &fx.opts,
+            &|| {
+                if fx
+                    .log()
+                    .iter()
+                    .any(|line| line.contains("instance-console-connection create"))
+                {
+                    bail!("cancelled by fixture");
+                }
+                Ok(())
+            },
+            &|_| {},
+            &|| panic!("cancelled setup handed off to SSH"),
+        );
+        let waited = started.elapsed();
+        let still_creating = !fx.path("create_done").exists();
+        fx.write("release_create", "");
+
+        assert!(format!("{:#}", result.unwrap_err()).contains("cancelled by fixture"));
+        assert!(still_creating);
+        assert!(waited < CLEANUP_WAIT);
+        assert!(eventually(|| fx.path("after_create").exists()));
     }
 
     #[test]

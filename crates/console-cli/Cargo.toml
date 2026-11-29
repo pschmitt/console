@@ -22,6 +22,7 @@ rpassword.workspace = true
 shlex = "2"
 toml.workspace = true
 url.workspace = true
+vt100 = "0.18"
 zeroize.workspace = true
 
 [dev-dependencies]

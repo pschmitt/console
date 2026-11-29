@@ -4,7 +4,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::thread;
@@ -100,23 +100,7 @@ pub fn run_command(command: &str) -> Result<i32> {
 /// (SIGTERM, then SIGKILL after a grace period).
 pub(crate) fn run(mut cmd: Command) -> Result<i32> {
     let mut terminal = Terminal::attach(&mut cmd)?;
-    let parent = std::process::id() as libc::pid_t;
-    // SAFETY: the parent-death signal is set with an async-signal-safe syscall.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(io::Error::from_raw_os_error(libc::ESRCH));
-            }
-            Ok(())
-        });
-    }
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("cannot run {}", cmd.get_program().to_string_lossy()))?;
-    drop(cmd);
+    let mut child = spawn(cmd)?;
     let mut terminated: Option<Instant> = None;
     let mut killed = false;
     let mut quit = false;
@@ -178,6 +162,26 @@ pub(crate) fn run(mut cmd: Command) -> Result<i32> {
         .code()
         .or_else(|| status.signal().map(|s| 128 + s))
         .unwrap_or(1))
+}
+
+fn spawn(mut cmd: Command) -> Result<Child> {
+    let parent = std::process::id() as libc::pid_t;
+    // SAFETY: the parent-death signal is set with an async-signal-safe syscall.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::getppid() != parent {
+                return Err(io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("cannot run {}", cmd.get_program().to_string_lossy()))?;
+    Ok(child)
 }
 
 const ESCAPE_WAIT: Duration = Duration::from_millis(60);
@@ -306,6 +310,161 @@ fn read_settings(fd: RawFd) -> io::Result<libc::termios> {
     }
 }
 
+fn attach_pty(
+    command: &mut Command,
+    settings: Option<&libc::termios>,
+    window: &libc::winsize,
+) -> Result<File> {
+    let (mut master, mut slave) = (-1, -1);
+    // SAFETY: openpty initializes both descriptors on success. The terminal
+    // settings and window size live until the call returns.
+    if unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            settings.map_or(std::ptr::null(), std::ptr::from_ref),
+            window,
+        )
+    } == -1
+    {
+        return Err(io::Error::last_os_error()).context("cannot open an pseudoterminal");
+    }
+    // SAFETY: both descriptors are newly opened and independently owned.
+    let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+    for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+        // SAFETY: fd is live. Only the explicitly attached stdio is inherited.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            return Err(io::Error::last_os_error())
+                .context("cannot protect pseudoterminal descriptors");
+        }
+    }
+    // SAFETY: master is an open PTY descriptor.
+    if unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
+        return Err(io::Error::last_os_error())
+            .context("cannot configure the pseudoterminal relay");
+    }
+    command
+        .stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+    // SAFETY: these syscalls are safe between fork and exec. The slave is
+    // installed as stdin before this callback runs.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(master)
+}
+
+/// A child attached to a private PTY for a console rendered inside the TUI.
+pub struct PtyProcess {
+    master: File,
+    child: Option<Child>,
+}
+
+impl PtyProcess {
+    pub fn start(mut command: Command, rows: u16, cols: u16) -> Result<Self> {
+        command.env("TERM", "xterm-256color");
+        let master = attach_pty(&mut command, None, &window(rows, cols))?;
+        let child = spawn(command)?;
+        Ok(Self {
+            master,
+            child: Some(child),
+        })
+    }
+
+    pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
+        let size = window(rows, cols);
+        // SAFETY: master is the PTY descriptor and size is an initialized winsize.
+        if unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn read_available(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self.master.read(buffer) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) || error.raw_os_error() == Some(libc::EIO) =>
+            {
+                Ok(0)
+            }
+            result => result,
+        }
+    }
+
+    pub fn write_available(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        match self.master.write(buffer) {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) || error.raw_os_error() == Some(libc::EIO) =>
+            {
+                Ok(0)
+            }
+            result => result,
+        }
+    }
+
+    pub fn exit_status(&mut self) -> Result<Option<i32>> {
+        check_signal()?;
+        let child = self
+            .child
+            .as_mut()
+            .context("console subprocess already ended")?;
+        Ok(child.try_wait()?.map(|status| {
+            self.child.take();
+            status
+                .code()
+                .or_else(|| status.signal().map(|signal| 128 + signal))
+                .unwrap_or(1)
+        }))
+    }
+}
+
+impl Drop for PtyProcess {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        let group = -(child.id() as libc::pid_t);
+        // SAFETY: the live child owns this private process group.
+        unsafe { libc::kill(group, libc::SIGTERM) };
+        let _ = thread::Builder::new()
+            .name("console-pty-close".into())
+            .spawn(move || {
+                let deadline = Instant::now() + EXIT_GRACE;
+                while !matches!(child.try_wait(), Ok(Some(_))) {
+                    if Instant::now() >= deadline {
+                        // SAFETY: this is the same private child process group.
+                        unsafe { libc::kill(group, libc::SIGKILL) };
+                        let _ = child.wait();
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
+            });
+    }
+}
+
+fn window(rows: u16, cols: u16) -> libc::winsize {
+    libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    }
+}
+
 pub(super) struct Terminal {
     outer: File,
     master: File,
@@ -331,50 +490,7 @@ impl Terminal {
         let mut window = unsafe { std::mem::zeroed::<libc::winsize>() };
         // SAFETY: window points to writable storage for the size.
         unsafe { libc::ioctl(outer.as_raw_fd(), libc::TIOCGWINSZ, &mut window) };
-        let (mut master, mut slave) = (-1, -1);
-        // SAFETY: openpty initializes both descriptors on success. The terminal
-        // settings and window size live until the call returns.
-        if unsafe {
-            libc::openpty(
-                &mut master,
-                &mut slave,
-                std::ptr::null_mut(),
-                &saved,
-                &window,
-            )
-        } == -1
-        {
-            return Err(io::Error::last_os_error()).context("cannot open an SSH pseudoterminal");
-        }
-        // SAFETY: both descriptors are newly opened and independently owned.
-        let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
-        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
-            // SAFETY: fd is live. Only the explicitly attached stdio is inherited.
-            if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
-                return Err(io::Error::last_os_error())
-                    .context("cannot protect SSH terminal descriptors");
-            }
-        }
-        // SAFETY: master is an open PTY descriptor.
-        if unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
-            return Err(io::Error::last_os_error())
-                .context("cannot configure the SSH terminal relay");
-        }
-        command
-            .stdin(Stdio::from(slave.try_clone()?))
-            .stdout(Stdio::from(slave.try_clone()?))
-            .stderr(Stdio::from(slave));
-        // SAFETY: these syscalls are safe between fork and exec. The slave is
-        // installed as stdin before this callback runs.
-        unsafe {
-            command.pre_exec(|| {
-                if libc::setsid() == -1 || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1
-                {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
+        let master = attach_pty(command, Some(&saved), &window)?;
         let mut raw = saved;
         // SAFETY: raw is owned and outer is a live terminal descriptor.
         unsafe { libc::cfmakeraw(&mut raw) };
