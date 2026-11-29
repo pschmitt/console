@@ -23,11 +23,10 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, Read};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -36,6 +35,8 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
 use crate::util::shell_quote;
+
+use crate::terminal::{self, Interrupted, RUN_LOCK, SIGNAL, SignalGuard, check_signal};
 
 pub mod vnc;
 
@@ -52,7 +53,7 @@ const CLEANUP_WAIT: Duration = Duration::from_secs(8);
 /// How long a new connection may take to become ACTIVE.
 const ACTIVE_TIMEOUT: Duration = Duration::from_secs(300);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
-/// After SIGTERM, how long `ssh` has to end before it is killed.
+/// Time for the VNC tunnel's SSH process to stop after SIGTERM.
 const SSH_GRACE: Duration = Duration::from_secs(3);
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 
@@ -139,73 +140,8 @@ fn run_serial(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
     }
 }
 
-static RUN_LOCK: Mutex<()> = Mutex::new(());
-static SIGNAL: AtomicI32 = AtomicI32::new(0);
-
 fn info(msg: &str) {
     crate::progress::step("oci: ", msg);
-}
-
-// ---------------------------------------------------------------- signals
-
-#[derive(Debug)]
-struct Interrupted(i32);
-
-impl std::fmt::Display for Interrupted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "interrupted by signal {}", self.0)
-    }
-}
-
-impl std::error::Error for Interrupted {}
-
-extern "C" fn on_signal(sig: libc::c_int) {
-    SIGNAL.store(sig, Ordering::SeqCst);
-}
-
-/// Catches SIGINT, SIGTERM and SIGHUP into [`SIGNAL`] for its lifetime, and
-/// puts the previous handlers back afterwards.
-struct SignalGuard {
-    saved: Vec<(libc::c_int, libc::sigaction)>,
-}
-
-impl SignalGuard {
-    fn install() -> Self {
-        SIGNAL.store(0, Ordering::SeqCst);
-        let mut saved = Vec::new();
-        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            // SAFETY: plain sigaction(2) with an async-signal-safe handler
-            // that only stores into an atomic.
-            unsafe {
-                let mut new: libc::sigaction = std::mem::zeroed();
-                new.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-                libc::sigemptyset(&mut new.sa_mask);
-                new.sa_flags = 0;
-                let mut old: libc::sigaction = std::mem::zeroed();
-                if libc::sigaction(sig, &new, &mut old) == 0 {
-                    saved.push((sig, old));
-                }
-            }
-        }
-        Self { saved }
-    }
-}
-
-impl Drop for SignalGuard {
-    fn drop(&mut self) {
-        for (sig, old) in &self.saved {
-            // SAFETY: restores what sigaction returned earlier.
-            unsafe { libc::sigaction(*sig, old, std::ptr::null_mut()) };
-        }
-        SIGNAL.store(0, Ordering::SeqCst);
-    }
-}
-
-fn check_signal() -> Result<()> {
-    match SIGNAL.load(Ordering::SeqCst) {
-        0 => Ok(()),
-        sig => Err(Interrupted(sig).into()),
-    }
 }
 
 /// Sleep for TOTAL, in short steps, ending early with INTERRUPT's error.
@@ -1415,8 +1351,13 @@ fn resolve_identity(opts: &Options) -> Result<ResolvedIdentity> {
 fn session(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
     let report = ui.as_ref().map_or(&info as &dyn Fn(&str), |ui| ui.status);
     let poll = ui.as_ref().map(|ui| ui.poll);
+    let setup_keys =
+        std::cell::RefCell::new(ui.is_none().then(terminal::SetupKeys::start).flatten());
     let interrupt = || {
         check_signal()?;
+        if let Some(keys) = &mut *setup_keys.borrow_mut() {
+            keys.poll()?;
+        }
         poll.map_or(Ok(()), |poll| poll())
     };
 
@@ -1426,9 +1367,7 @@ fn session(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
     }
     let identity = resolve_identity(opts)?;
     let mut cli = OciCli::new(opts);
-    if let Some(poll) = poll {
-        cli.poll = poll;
-    }
+    cli.poll = &interrupt;
     let target = cli.resolve_instance(opts)?;
     interrupt()?;
     report(&format!("Connecting to {}", sanitize(opts.instance.trim())));
@@ -1457,61 +1396,17 @@ fn session(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
         if let Some(ui) = ui {
             (ui.ready)();
         }
+        setup_keys.borrow_mut().take();
         handed_off = true;
         crate::progress::ready();
-        eprintln!("oci: serial console: press Enter for a prompt, disconnect with ~.");
-        run_ssh(&ssh_bin, &args)
+        eprintln!("oci: serial console: Shift+Alt+Q quits, ~. disconnects");
+        let mut command = Command::new(ssh_bin);
+        command.args(args);
+        terminal::run(command)
     })();
     let interrupted = matches!(&result, Err(e) if e.downcast_ref::<Interrupted>().is_some());
     owner.finish(interrupted || !handed_off);
     result
-}
-
-/// Run ssh on our terminal until it ends. A signal for us is passed on to it
-/// (SIGTERM, then SIGKILL after a grace period).
-fn run_ssh(bin: &Path, args: &[OsString]) -> Result<i32> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args);
-    // SAFETY: prctl is async-signal-safe. ssh must not outlive us.
-    unsafe {
-        cmd.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    let mut child = cmd
-        .spawn()
-        .with_context(|| format!("cannot run {}", bin.display()))?;
-    let mut terminated: Option<Instant> = None;
-    let mut killed = false;
-    let status = loop {
-        if let Some(status) = child.try_wait().context("waiting for ssh")? {
-            break status;
-        }
-        if SIGNAL.load(Ordering::SeqCst) != 0 {
-            match terminated {
-                None => {
-                    // SAFETY: signalling our own child.
-                    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-                    terminated = Some(Instant::now());
-                }
-                Some(at) if !killed && at.elapsed() >= SSH_GRACE => {
-                    let _ = child.kill();
-                    killed = true;
-                }
-                Some(_) => {}
-            }
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
-    let sig = SIGNAL.load(Ordering::SeqCst);
-    if sig != 0 {
-        return Err(Interrupted(sig).into());
-    }
-    Ok(status
-        .code()
-        .or_else(|| status.signal().map(|s| 128 + s))
-        .unwrap_or(1))
 }
 
 #[cfg(test)]

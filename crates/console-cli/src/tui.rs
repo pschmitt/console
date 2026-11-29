@@ -234,12 +234,16 @@ fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) 
     let result = console_core::oci::run_with_progress(
         opts,
         &|| {
-            let cancel = event::poll(Duration::ZERO)?
-                && matches!(
-                    event::read()?,
-                    Event::Key(key) if key.kind == KeyEventKind::Press
-                        && (is_interrupt(key) || keys.is(Action::Detach, key))
-                );
+            let mut cancel = false;
+            if event::poll(Duration::ZERO)?
+                && let Event::Key(key) = event::read()?
+                && key.kind == KeyEventKind::Press
+            {
+                if keys.is(Action::Quit, key) {
+                    return Err(console_core::terminal::Quit.into());
+                }
+                cancel = is_interrupt(key) || keys.is(Action::Detach, key);
+            }
             if cancel {
                 cancelled.set(true);
                 note.replace("Cancelling the console connection".into());
@@ -271,7 +275,11 @@ fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) 
         &|| screen.borrow_mut().leave(),
     );
     let screen = screen.into_inner();
-    if screen.0.is_none() {
+    if screen.0.is_none()
+        && !result
+            .as_ref()
+            .is_err_and(|e| e.is::<console_core::terminal::Quit>())
+    {
         *screen = Screen::enter();
     }
     if cancelled.get() { Ok(0) } else { result }
@@ -790,7 +798,11 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                 }
             }
         });
-        if quit {
+        if quit
+            || result
+                .as_ref()
+                .is_err_and(|e| e.is::<console_core::terminal::Quit>())
+        {
             break 'picker;
         }
         picker.status = match result {
@@ -876,12 +888,20 @@ host = "10.9.9.9"
             Action::Quit,
             KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)
         ));
-        assert!(keys.is(
+        assert!(!keys.is(
             Action::Quit,
             KeyEvent::new(
                 KeyCode::Char('q'),
                 KeyModifiers::CONTROL | KeyModifiers::ALT
             )
+        ));
+        assert!(keys.is(
+            Action::Quit,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::SHIFT | KeyModifiers::ALT)
+        ));
+        assert!(keys.is(
+            Action::Quit,
+            KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::ALT)
         ));
     }
 

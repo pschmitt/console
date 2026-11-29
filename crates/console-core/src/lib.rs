@@ -19,6 +19,7 @@ pub mod openstack;
 pub mod pikvm;
 pub mod progress;
 pub mod serial;
+pub mod terminal;
 pub mod util;
 #[cfg(feature = "viewer")]
 pub mod viewer;

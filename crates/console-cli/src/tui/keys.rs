@@ -25,7 +25,7 @@ pub enum Action {
 use Action::*;
 
 const DEFAULTS: &[(Action, &str, &[&str])] = &[
-    (Quit, "quit", &["ctrl-alt-q"]),
+    (Quit, "quit", &["shift-alt-q"]),
     (Back, "back", &["q", "esc"]),
     (Up, "up", &["up", "k"]),
     (Down, "down", &["down", "j"]),
@@ -132,14 +132,25 @@ impl Keys {
 
     pub fn is(&self, action: Action, key: KeyEvent) -> bool {
         let mut modifiers = key.modifiers;
-        if matches!(key.code, KeyCode::Char(_)) {
+        let code = if let KeyCode::Char(c) = key.code {
+            let c = if modifiers.contains(KeyModifiers::SHIFT) {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            };
             modifiers.remove(KeyModifiers::SHIFT);
+            KeyCode::Char(c)
+        } else {
+            key.code
+        };
+        if action == Quit && code == KeyCode::Char('Q') && modifiers == KeyModifiers::ALT {
+            return true;
         }
         self.0.iter().any(|(candidate, chords)| {
             *candidate == action
                 && chords
                     .iter()
-                    .any(|binding| binding.code == key.code && binding.modifiers == modifiers)
+                    .any(|binding| binding.code == code && binding.modifiers == modifiers)
         })
     }
 

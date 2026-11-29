@@ -226,11 +226,12 @@ for one launch with `--fs` or `--no-fs`.
 
 An action listed under `[tui.keys]` replaces its default keys. A list can
 contain several bindings or be empty. These settings affect the picker and
-built-in graphical viewer. Text consoles use their own terminal controls.
+built-in graphical viewer. `Shift+Alt+Q` is reserved in the picker, viewer
+and terminal consoles.
 
 ```toml
 [tui.keys]
-quit = ["ctrl-alt-q"]
+quit = ["shift-alt-q"]
 open = ["enter", "o"]
 graphical = ["v"]
 text = ["s"]

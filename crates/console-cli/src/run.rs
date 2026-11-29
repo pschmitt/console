@@ -125,12 +125,8 @@ pub fn external(console: &Console, view: &View) -> Result<i32> {
                     console.name
                 );
             }
-            let status = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(command)
-                .status()
-                .with_context(|| format!("{}: cannot run the console command", console.name))?;
-            Ok(exit_code(status))
+            console_core::terminal::run_command(command)
+                .with_context(|| format!("{}: console command", console.name))
         }
         Target::Vnc(_) | Target::Rdp(_) => {
             bail!("{}: this console needs the built-in viewer", console.name)
@@ -159,6 +155,7 @@ pub fn session(console: &Console, open: impl FnOnce() -> Result<i32>) -> Result<
         (result, Ok(())) => result,
         (Ok(0), Err(err)) => Err(err),
         (Ok(code), Err(err)) => Err(err.context(format!("console exited with status {code}"))),
+        (Err(err), Err(cleanup)) if err.is::<console_core::terminal::Quit>() => Err(cleanup),
         (Err(err), Err(cleanup)) => Err(err.context(format!("{cleanup:#}"))),
     }
 }

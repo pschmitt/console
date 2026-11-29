@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `--vnc` as shorthand for `--view vnc`.
+- Use Shift+Alt+Q to quit the picker or any console view.
+
 - Always replace conflicting OCI console connections, bound recovery time and report deletion failures directly.
 
 - Recognize TermuxPP interactive sessions as Kitty graphics terminals.
@@ -28,7 +31,7 @@
 - `--insecure` replaces `--allow-remote` for direct VNC. The older flag remains an alias.
 
 - The console picker shows provider labels, search, selected console details and a keybinding guide.
-- Configure picker and viewer keys in `[tui.keys]`. Ctrl+Alt+Q exits the TUI directly.
+- Configure picker and viewer keys in `[tui.keys]`.
 - Interactive progress uses compact provider labels and shorter OCI messages.
 
 - Open RDP desktops in the built-in terminal viewer from named consoles, the picker or an

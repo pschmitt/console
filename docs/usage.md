@@ -40,6 +40,7 @@ A console named like a subcommand (`ls`) is opened with `console open ls`.
 | `-c, --config FILE` | Use FILE instead of the system's and the user's configuration (also `$CONSOLE_CONFIG`) |
 | `-r, --read-only` | Never send keyboard or mouse input |
 | `-v, --view VIEW` | `vnc`, `rdp`, `serial`, `log` or `auto` (default: the console's first view) |
+| `--vnc` | Shorthand for `--view vnc` |
 | `-t, --type TYPE` | Open TARGET as an ad-hoc console of this type |
 | `--port PORT` | The VNC or RDP port |
 | `--fullscreen`, `--full`, `--fs` | Hide the graphical viewer top row (default) |
@@ -72,11 +73,12 @@ Serial consoles, console logs and commands run in the current terminal.
 - **OpenStack**: `Ctrl+]` detaches. With `--read-only`, nothing typed is
   sent except the detach key. The `auto` view falls back to the console
   log when the server has no serial console.
-- **OCI**: an SSH session; `~.` disconnects. It cannot be opened read-only.
+- **OCI**: an SSH session. `Shift+Alt+Q` quits Console and `~.` disconnects the session. It cannot be opened read-only.
 - **Command**: runs with `sh -c` until it exits. It cannot be opened read-only because the command controls the terminal.
 
 From the picker, OCI serial setup shows progress and accepts `Ctrl+C` to cancel.
-Once the connection is ready, OpenSSH takes over the terminal.
+Open the graphical OCI console with `console --vnc NAME` or press `v` on
+the OCI entry in the picker.
 
 Direct `rbw get …` commands used for a password or OCI identity trigger an interactive
 `rbw unlock` if the vault is locked.
@@ -108,7 +110,7 @@ that do not check out marked as invalid.
 | `s` | Open its text view |
 | `/` | Filter by name or description (`Enter` keeps it, `Esc` clears it) |
 | `q`, `Esc`, `Ctrl+C` | Quit |
-| `Ctrl+Alt+Q` | Exit directly from the picker or graphical viewer |
+| `Shift+Alt+Q` | Quit Console from the picker or a console view |
 | `?` | Show the current key bindings |
 
 Click a row to select it, double-click to open its default view, or scroll

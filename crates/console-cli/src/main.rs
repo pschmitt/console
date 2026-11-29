@@ -66,6 +66,9 @@ struct OpenArgs {
     /// The view to open (default: the console's first)
     #[arg(short, long, value_parser = view_parser(), add = ArgValueCompleter::new(complete_views))]
     view: Option<ViewKind>,
+    /// Open the VNC view (shorthand for --view vnc)
+    #[arg(long, conflicts_with = "view")]
+    vnc: bool,
     /// Open TARGET without a configuration entry, as this type of console
     #[arg(short = 't', long = "type", value_parser = kind_parser())]
     kind: Option<Kind>,
@@ -95,6 +98,12 @@ struct OpenArgs {
     /// -o cloud=prod -o quality=6
     #[arg(short = 'o', long = "option", value_name = "KEY=VALUE", add = ArgValueCompleter::new(complete_options))]
     options: Vec<String>,
+}
+
+impl OpenArgs {
+    fn requested_view(&self) -> Option<ViewKind> {
+        self.vnc.then_some(ViewKind::Vnc).or(self.view)
+    }
 }
 
 #[derive(Args, Debug)]
@@ -169,7 +178,9 @@ fn main() -> ExitCode {
         }
         Some(Cmd::Completions { shell }) => completions(shell).map(|()| 0),
         None if cli.open.target.is_none() => {
-            if cli.open.kind.is_some() {
+            if cli.open.vnc {
+                Err(anyhow::anyhow!("--vnc needs a target"))
+            } else if cli.open.kind.is_some() {
                 Err(anyhow::anyhow!("--type needs a target"))
             } else {
                 Config::load(config).and_then(|c| pick(c, cli.open.read_only, &cli.open.display))
@@ -179,6 +190,7 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(code) => ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1)),
+        Err(e) if e.is::<console_core::terminal::Quit>() => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("console: {e:#}");
             ExitCode::from(1)
@@ -427,9 +439,10 @@ fn pick(config: Config, read_only: bool, display: &DisplayArgs) -> Result<i32> {
 
 fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
     let (mut console, settings) = resolve(config, args)?;
-    console.view(args.view)?;
+    let requested = args.requested_view();
+    console.view(requested)?;
     run::prompt_for_password(&mut console)?;
-    let view = console.view(args.view)?;
+    let view = console.view(requested)?;
     run::unlock_view(view, run::unlock_rbw)?;
     run::session(&console, || {
         tui::show(
@@ -586,6 +599,17 @@ mod tests {
     #[test]
     fn the_command_line_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn vnc_shorthand_selects_the_same_view_in_both_open_forms() {
+        let cli = Cli::try_parse_from(["console", "--vnc", "web-1"]).unwrap();
+        assert_eq!(cli.open.requested_view(), Some(ViewKind::Vnc));
+        let cli = Cli::try_parse_from(["console", "open", "web-1", "--vnc"]).unwrap();
+        assert!(
+            matches!(cli.command, Some(Cmd::Open(args)) if args.requested_view() == Some(ViewKind::Vnc))
+        );
+        assert!(Cli::try_parse_from(["console", "--vnc", "--view", "serial", "web-1"]).is_err());
     }
 
     #[test]

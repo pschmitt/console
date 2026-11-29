@@ -188,14 +188,6 @@ async fn stream_log(console: &OpenStackConsole) -> i32 {
     let opts = console.options();
     // Output only: the dashboard keeps the keyboard, and nothing typed shows.
     crate::progress::read_only();
-    // SAFETY: tcgetattr/tcsetattr on fd 0 with an owned termios.
-    unsafe {
-        let mut t: libc::termios = std::mem::zeroed();
-        if libc::isatty(0) == 1 && libc::tcgetattr(0, &mut t) == 0 {
-            t.c_lflag &= !(libc::ECHO | libc::ICANON);
-            libc::tcsetattr(0, libc::TCSANOW, &t);
-        }
-    }
     let mut prev = String::new();
     let mut failures = 0;
     loop {
@@ -236,13 +228,70 @@ async fn stream_log(console: &OpenStackConsole) -> i32 {
     }
 }
 
+/// Read the keyboard without leaving a reader behind when the session exits.
+async fn keyboard(
+    mut guest: Option<tokio::io::DuplexStream>,
+    read_only: bool,
+) -> crate::terminal::Quit {
+    use std::io::IsTerminal;
+    use tokio::io::AsyncWriteExt;
+
+    let interactive = std::io::stdin().is_terminal();
+    let mut chord = crate::terminal::Input::default();
+    let mut bytes = [0; 1024];
+    let mut forward = Vec::new();
+    let mut timer = tokio::time::interval(std::time::Duration::from_millis(20));
+    loop {
+        timer.tick().await;
+        let count = match crate::terminal::poll_stdin(&mut bytes) {
+            Ok(Some(0)) => break,
+            Ok(count) => count.unwrap_or(0),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if interactive {
+            if guest.is_none() && bytes[..count].contains(&3) {
+                return crate::terminal::Quit;
+            }
+            if chord.append(&bytes[..count], std::time::Instant::now(), &mut forward) {
+                return crate::terminal::Quit;
+            }
+        } else {
+            forward.extend_from_slice(&bytes[..count]);
+        }
+        if let Some(guest) = &mut guest {
+            let input: &[u8] = if !read_only {
+                forward.as_slice()
+            } else if forward.contains(&DETACH) {
+                &[DETACH]
+            } else {
+                &[]
+            };
+            if guest.write_all(input).await.is_err() {
+                break;
+            }
+        }
+        forward.clear();
+    }
+    drop(guest);
+    std::future::pending().await
+}
+
+async fn log_with_keyboard(console: &OpenStackConsole) -> Result<i32> {
+    let _raw = RawMode::enter();
+    tokio::select! {
+        code = stream_log(console) => Ok(code),
+        quit = keyboard(None, true) => Err(quit.into()),
+    }
+}
+
 /// Run the serial console of an OpenStack server on this terminal until it
 /// closes or the user detaches (Ctrl+]). With READ_ONLY nothing typed is
 /// sent, except the detach key. Returns the exit status.
 pub fn run_openstack(console: &OpenStackConsole, mode: LogMode, read_only: bool) -> Result<i32> {
     use crate::openstack::{Kind, RelayEnd};
-    use std::io::{Read, Write};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use std::io::Write;
+    use tokio::io::AsyncReadExt;
 
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -262,22 +311,27 @@ pub fn run_openstack(console: &OpenStackConsole, mode: LogMode, read_only: bool)
     }
     let code = runtime.block_on(async {
         if mode == LogMode::Log {
-            return stream_log(console).await;
+            return log_with_keyboard(console).await;
         }
-        let opened = crate::openstack::open(&console.options(), Kind::Serial).await;
+        let opts = console.options();
+        let _raw = RawMode::enter();
+        let opened = tokio::select! {
+            opened = crate::openstack::open(&opts, Kind::Serial) => opened,
+            quit = keyboard(None, true) => return Err(quit.into()),
+        };
         let established = match opened {
             Ok(e) => e,
-            Err(crate::openstack::Error::Cancelled) => return 1,
+            Err(crate::openstack::Error::Cancelled) => return Ok(1),
             Err(e) if mode == LogMode::Auto => {
                 crate::progress::step(
                     "",
                     &format!("No serial console ({e}); showing the console log instead."),
                 );
-                return stream_log(console).await;
+                return log_with_keyboard(console).await;
             }
             Err(e) => {
                 let _ = writeln!(std::io::stderr(), "{e}");
-                return 1;
+                return Ok(1);
             }
         };
         if !established.encrypted {
@@ -292,32 +346,7 @@ pub fn run_openstack(console: &OpenStackConsole, mode: LogMode, read_only: bool)
         } else {
             let _ = writeln!(std::io::stderr(), "Connected. Press Enter to get a prompt.");
         }
-        // Terminal input and output go through threads: tokio's stdio needs
-        // a feature that is not enabled, and a blocked read must not hold up
-        // the end of the session.
-        let (mut in_w, in_r) = tokio::io::duplex(1024);
-        std::thread::spawn({
-            let handle = handle.clone();
-            move || {
-                let mut buf = [0u8; 1024];
-                let mut stdin = std::io::stdin();
-                while let Ok(n) = stdin.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let data: &[u8] = if !read_only {
-                        &buf[..n]
-                    } else if buf[..n].contains(&DETACH) {
-                        &[DETACH]
-                    } else {
-                        continue;
-                    };
-                    if handle.block_on(in_w.write_all(data)).is_err() {
-                        break;
-                    }
-                }
-            }
-        });
+        let (in_w, in_r) = tokio::io::duplex(1024);
         let (out_w, mut out_r) = tokio::io::duplex(8192);
         let writer = std::thread::spawn({
             let handle = handle.clone();
@@ -336,14 +365,15 @@ pub fn run_openstack(console: &OpenStackConsole, mode: LogMode, read_only: bool)
                 }
             }
         });
-        let raw = RawMode::enter();
-        let end = crate::openstack::relay(established.stream, in_r, out_w, Some(DETACH)).await;
-        drop(raw);
+        let end = tokio::select! {
+            end = crate::openstack::relay(established.stream, in_r, out_w, Some(DETACH)) => Ok(end),
+            quit = keyboard(Some(in_w), read_only) => Err(quit),
+        };
         // `relay` consumed the stream and the output half: the writer thread
         // sees the end once what is left is written.
         let _ = writer.join();
         let _ = writeln!(std::io::stderr());
-        match end {
+        Ok(match end? {
             Ok(RelayEnd::Detached) => {
                 let _ = writeln!(std::io::stderr(), "[detached]");
                 0
@@ -363,11 +393,10 @@ pub fn run_openstack(console: &OpenStackConsole, mode: LogMode, read_only: bool)
                 let _ = writeln!(std::io::stderr(), "console error: {e}");
                 1
             }
-        }
+        })
     });
-    // The input thread may be blocked in read(2): do not wait for it.
     runtime.shutdown_background();
-    Ok(code)
+    code
 }
 
 #[cfg(test)]
