@@ -33,7 +33,7 @@ toml = "0.9"
 tracing = "0.1"
 url = "2"
 webpki-roots = "1"
-x509-cert = "0.2"
+x509-cert = "0.3"
 zeroize = "1"
 zune-jpeg = "0.5"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
