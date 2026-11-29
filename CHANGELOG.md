@@ -8,7 +8,7 @@
 - Return to the host list immediately when cancelling OCI setup.
 - Open the default view by double-clicking a host. Click a specific view or use Tab and Enter to open it.
 - Remove picker borders and show details beside the host list in short terminals.
-- Let the mouse resize the picker panes. Show provider type in the details pane and open search with `/`.
+- Let the mouse resize the picker panes. Show provider type in the details pane and open search with `/` or Ctrl+P.
 
 - Always replace conflicting OCI console connections, bound recovery time and report deletion failures directly.
 

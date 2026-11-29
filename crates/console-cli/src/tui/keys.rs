@@ -31,7 +31,7 @@ const DEFAULTS: &[(Action, &str, &[&str])] = &[
     (Down, "down", &["down", "j"]),
     (First, "first", &["home", "g"]),
     (Last, "last", &["end", "G"]),
-    (Filter, "filter", &["/"]),
+    (Filter, "filter", &["/", "ctrl-p"]),
     (Open, "open", &["enter"]),
     (Graphical, "graphical", &["v"]),
     (Text, "text", &["s"]),

@@ -117,7 +117,7 @@ that do not check out marked as invalid.
 | `↑`, `↓`, then `Enter` in the views pane | Select and open a specific view |
 | `v` | Open its graphical view |
 | `s` | Open its text view |
-| `/` | Open the search dialog (`Enter` applies the filter, `Esc` cancels) |
+| `/`, `Ctrl+P` | Open the search dialog (`Enter` applies the filter, `Esc` cancels) |
 | `q`, `Esc`, `Ctrl+C` | Quit |
 | `Shift+Alt+Q` | Quit Console from the picker or a console view |
 | `?` | Show the current key bindings |
