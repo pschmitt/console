@@ -28,7 +28,8 @@ A target is one of:
 - **Anything, with `--type`**: the host (`vnc`, `rdp`), server (`openstack`),
   instance (`oci`), HTTPS origin (`pikvm`) or command (`command`).
 
-Bash and Zsh completions offer valid configured console names.
+Bash, Zsh and Fish complete provider types, console names, views and settings.
+View and setting suggestions narrow to the target or provider when known.
 
 A console named like a subcommand (`ls`) is opened with `console open ls`.
 
@@ -41,7 +42,9 @@ A console named like a subcommand (`ls`) is opened with `console open ls`.
 | `-v, --view VIEW` | `vnc`, `rdp`, `serial`, `log` or `auto` (default: the console's first view) |
 | `-t, --type TYPE` | Open TARGET as an ad-hoc console of this type |
 | `--port PORT` | The VNC or RDP port |
-| `--allow-remote` | Accept an unencrypted VNC connection to a host that is not on loopback |
+| `--fullscreen`, `--full`, `--fs` | Hide the graphical viewer top row (default) |
+| `--no-fullscreen`, `--no-full`, `--no-fs` | Show the graphical viewer top row |
+| `--insecure` | Accept an unencrypted VNC connection to a host that is not on loopback |
 | `-u, --username NAME` | User name, for the consoles that take one |
 | `-p, --password PASSWORD` | The password itself (also `$CONSOLE_PASSWORD`) |
 | `--password-file FILE` | A file whose first line is the password |
@@ -57,7 +60,7 @@ configured one.
 `-o 'views=["vnc"]'`) and as strings otherwise (`-o cloud=prod`).
 
 ```sh
-console --type vnc --allow-remote -u admin --password-command 'rbw get kvm' 10.0.0.2
+console --type vnc --insecure -u admin --password-command 'rbw get kvm' 10.0.0.2
 console --type command 'virsh console vm1'
 console -o cloud=staging web-1
 ```

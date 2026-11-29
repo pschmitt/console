@@ -191,7 +191,13 @@ PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd
 | `command` | Run with `sh -c` on the terminal | required |
 
 
-## TUI key bindings
+## TUI
+
+The graphical viewer uses the whole terminal by default. To keep its top row,
+set `fullscreen = false` under `[tui]`. Override the configured preference
+for one launch with `--fs` or `--no-fs`.
+
+### Key bindings
 
 An action listed under `[tui.keys]` replaces its default keys. A list can
 contain several bindings or be empty. These settings affect the picker and

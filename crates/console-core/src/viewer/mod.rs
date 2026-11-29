@@ -155,6 +155,7 @@ impl Default for KeyHints {
 /// A graphical console in a pane.
 pub struct Viewer {
     keys: KeyHints,
+    chrome: bool,
     endpoint: VncEndpoint,
     run: Option<Run>,
     /// Terminal graphics were looked for since the viewer last (re)started.
@@ -189,6 +190,7 @@ impl Viewer {
     pub fn new(endpoint: VncEndpoint) -> Self {
         Self {
             keys: KeyHints::default(),
+            chrome: true,
             endpoint,
             run: None,
             checked: false,
@@ -205,6 +207,11 @@ impl Viewer {
             ended: None,
             force: false,
         }
+    }
+
+    /// Show or hide the graphical viewer's top row.
+    pub fn set_chrome(&mut self, chrome: bool) {
+        self.chrome = chrome;
     }
 
     pub fn set_key_hints(&mut self, keys: KeyHints) {
@@ -562,8 +569,13 @@ impl Viewer {
         if let Some(hint) = hint.filter(|h| hint_fits(area.width, title_width, h)) {
             block = block.title(Line::from(hint).right_aligned());
         }
-        let inner = block.inner(area);
-        f.render_widget(block, area);
+        let inner = if self.chrome {
+            let inner = block.inner(area);
+            f.render_widget(block, area);
+            inner
+        } else {
+            area
+        };
         if inner.width == 0 || inner.height == 0 {
             return;
         }

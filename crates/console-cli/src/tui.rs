@@ -70,6 +70,7 @@ pub fn show(
     console: &Console,
     view: &View,
     settings: &console_core::config::TuiSettings,
+    fullscreen: bool,
 ) -> Result<i32> {
     if !view.target.graphical() {
         return crate::run::external(console, view);
@@ -77,12 +78,12 @@ pub fn show(
     let keys = Keys::new(&settings.keys)?;
     let mut screen = Screen::enter();
     let more = console.views.len() > 1;
-    let exit = viewer_loop(&mut screen, console, view, more, &keys)?;
+    let exit = viewer_loop(&mut screen, console, view, more, &keys, fullscreen)?;
     drop(screen);
     if let Exit::Next = exit {
         let i = console.views.iter().position(|v| v == view).unwrap_or(0);
         let next = &console.views[(i + 1) % console.views.len()];
-        return show(console, next, settings);
+        return show(console, next, settings, fullscreen);
     }
     Ok(0)
 }
@@ -93,11 +94,13 @@ fn viewer_loop(
     view: &View,
     more_views: bool,
     keys: &Keys,
+    fullscreen: bool,
 ) -> Result<Exit> {
     let (Target::Vnc(endpoint) | Target::Rdp(endpoint)) = &view.target else {
         anyhow::bail!("not a graphical view");
     };
     let mut viewer = Viewer::new(endpoint.clone());
+    viewer.set_chrome(!fullscreen);
     viewer.set_key_hints(KeyHints {
         toggle_input: keys.hint(Action::ToggleInput).into(),
         restart: keys.hint(Action::Restart).into(),
@@ -435,7 +438,7 @@ fn provider_style(provider: &str) -> Style {
 }
 
 /// The picker: choose a console and open it; back to the list afterwards.
-pub fn pick(config: Config, read_only: bool) -> Result<i32> {
+pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let keys = Keys::new(&config.tui.keys)?;
     let mut picker = Picker::new(&config, read_only);
     let mut screen = Screen::enter();
@@ -548,7 +551,14 @@ pub fn pick(config: Config, read_only: bool) -> Result<i32> {
                 if !view.target.graphical() {
                     break screen.suspend(|| crate::run::external(&console, &view));
                 }
-                match viewer_loop(&mut screen, &console, &view, console.views.len() > 1, &keys)? {
+                match viewer_loop(
+                    &mut screen,
+                    &console,
+                    &view,
+                    console.views.len() > 1,
+                    &keys,
+                    fullscreen,
+                )? {
                     Exit::Back => break Ok(0),
                     Exit::Quit => {
                         quit = true;

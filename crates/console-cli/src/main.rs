@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
+use clap::{Args, CommandFactory, Parser, Subcommand, ValueHint};
 use clap_complete::Shell;
 use clap_complete::engine::{ArgValueCompleter, CompletionCandidate};
-use clap_complete::env::{Bash, EnvCompleter, Zsh};
+use clap_complete::env::{Bash, EnvCompleter, Fish, Zsh};
 use console_core::config::{Config, Console, Kind, ViewKind};
 
 /// Open remote consoles: VNC and RDP endpoints, the serial, log and graphical
@@ -24,7 +25,7 @@ use console_core::config::{Config, Console, Kind, ViewKind};
 #[command(name = "console", version)]
 struct Cli {
     /// The configuration file to use instead of the system's and the user's
-    #[arg(short, long, env = console_core::config::CONFIG_ENV, global = true)]
+    #[arg(short, long, env = console_core::config::CONFIG_ENV, global = true, value_hint = ValueHint::FilePath)]
     config: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Cmd>,
@@ -61,18 +62,20 @@ struct OpenArgs {
     #[arg(short, long)]
     read_only: bool,
     /// The view to open (default: the console's first)
-    #[arg(short, long, value_parser = parse_view)]
+    #[arg(short, long, value_parser = view_parser(), add = ArgValueCompleter::new(complete_views))]
     view: Option<ViewKind>,
     /// Open TARGET without a configuration entry, as this type of console
-    #[arg(short = 't', long = "type", value_parser = parse_kind)]
+    #[arg(short = 't', long = "type", value_parser = kind_parser())]
     kind: Option<Kind>,
     /// The VNC or RDP port
     #[arg(long)]
     port: Option<u16>,
     /// Accept an unencrypted VNC connection to a host that is not on
     /// loopback
-    #[arg(long)]
+    #[arg(long = "insecure", alias = "allow-remote")]
     allow_remote: bool,
+    #[command(flatten)]
+    display: DisplayArgs,
     /// User name, for consoles that take one
     #[arg(short, long)]
     username: Option<String>,
@@ -81,14 +84,14 @@ struct OpenArgs {
     #[arg(short, long, env = "CONSOLE_PASSWORD", hide_env_values = true)]
     password: Option<String>,
     /// A file whose first line is the password (mode 0600)
-    #[arg(long, conflicts_with_all = ["password", "password_command"])]
+    #[arg(long, conflicts_with_all = ["password", "password_command"], value_hint = ValueHint::FilePath)]
     password_file: Option<String>,
     /// A command that prints the password (`rbw get NAME`)
     #[arg(long, conflicts_with = "password")]
     password_command: Option<String>,
     /// Any other setting of a configuration entry, as KEY=VALUE (repeatable):
     /// -o cloud=prod -o quality=6
-    #[arg(short = 'o', long = "option", value_name = "KEY=VALUE")]
+    #[arg(short = 'o', long = "option", value_name = "KEY=VALUE", add = ArgValueCompleter::new(complete_options))]
     options: Vec<String>,
 }
 
@@ -104,17 +107,43 @@ struct LsArgs {
 
 #[derive(Args, Debug)]
 struct TuiArgs {
+    #[command(flatten)]
+    display: DisplayArgs,
     /// Open every console read-only
     #[arg(short, long)]
     read_only: bool,
 }
 
-fn parse_view(s: &str) -> Result<ViewKind> {
-    s.parse()
+#[derive(Args, Debug, Clone, Default)]
+struct DisplayArgs {
+    /// Hide the title and shortcuts in graphical views
+    #[arg(long, visible_aliases = ["full", "fs"], overrides_with = "no_fullscreen")]
+    fullscreen: bool,
+    /// Show the title and shortcuts in graphical views
+    #[arg(long, visible_aliases = ["no-full", "no-fs"], overrides_with = "fullscreen")]
+    no_fullscreen: bool,
 }
 
-fn parse_kind(s: &str) -> Result<Kind> {
-    s.parse()
+impl DisplayArgs {
+    fn fullscreen(&self, configured: Option<bool>) -> bool {
+        self.fullscreen || (!self.no_fullscreen && configured.unwrap_or(true))
+    }
+}
+
+fn view_parser() -> impl TypedValueParser<Value = ViewKind> {
+    PossibleValuesParser::new(ViewKind::ALL.map(|view| {
+        let value = PossibleValue::new(view.as_str());
+        if view == ViewKind::Vnc {
+            value.alias("graphical")
+        } else {
+            value
+        }
+    }))
+    .try_map(|value| value.parse())
+}
+
+fn kind_parser() -> impl TypedValueParser<Value = Kind> {
+    PossibleValuesParser::new(Kind::ALL.map(Kind::as_str)).try_map(|value| value.parse())
 }
 
 fn main() -> ExitCode {
@@ -128,13 +157,15 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Some(Cmd::Open(args)) => open(config, &args),
         Some(Cmd::Ls(args)) => ls(config, &args),
-        Some(Cmd::Tui(args)) => Config::load(config).and_then(|c| tui::pick(c, args.read_only)),
+        Some(Cmd::Tui(args)) => {
+            Config::load(config).and_then(|c| pick(c, args.read_only, &args.display))
+        }
         Some(Cmd::Completions { shell }) => completions(shell).map(|()| 0),
         None if cli.open.target.is_none() => {
             if cli.open.kind.is_some() {
                 Err(anyhow::anyhow!("--type needs a target"))
             } else {
-                Config::load(config).and_then(|c| tui::pick(c, cli.open.read_only))
+                Config::load(config).and_then(|c| pick(c, cli.open.read_only, &cli.open.display))
             }
         }
         None => open(config, &cli.open),
@@ -171,33 +202,145 @@ fn resolve(
 
 const COMPLETION_ENV: &str = "CONSOLE_COMPLETE";
 
+#[derive(Default)]
+struct CompletionContext {
+    config: Option<PathBuf>,
+    kind: Option<Kind>,
+    target: Option<String>,
+}
+
+impl CompletionContext {
+    fn read() -> Self {
+        let args = std::env::args_os().collect::<Vec<_>>();
+        let Some(dash) = args.iter().position(|arg| arg == "--") else {
+            return Self::default();
+        };
+        let cursor = std::env::var("_CLAP_COMPLETE_INDEX")
+            .ok()
+            .and_then(|n| n.parse::<usize>().ok());
+        let words = &args[dash + 1..];
+        let mut context = Self::default();
+        let mut words = words.iter().enumerate().skip(1);
+        while let Some((index, word)) = words.next() {
+            if Some(index) == cursor {
+                continue;
+            }
+            let Some(word) = word.to_str() else { continue };
+            if word == "--" {
+                context.target = words
+                    .find(|(index, _)| Some(*index) != cursor)
+                    .and_then(|(_, word)| word.to_str())
+                    .map(str::to_string);
+                break;
+            }
+            let (flag, inline) = word
+                .split_once('=')
+                .map_or((word, None), |(key, value)| (key, Some(value)));
+            let value = match flag {
+                "--config" | "-c" | "--type" | "-t" | "--view" | "-v" | "--option" | "-o"
+                | "--port" | "--username" | "-u" | "--password" | "-p" | "--password-file"
+                | "--password-command" => inline.or_else(|| {
+                    words
+                        .next()
+                        .and_then(|(i, v)| (Some(i) != cursor).then(|| v.to_str()).flatten())
+                }),
+                _ => None,
+            };
+            match flag {
+                "--config" | "-c" => context.config = value.map(PathBuf::from),
+                "--type" | "-t" => context.kind = value.and_then(|v| v.parse().ok()),
+                _ if !word.starts_with('-') && word != "open" => context.target = Some(word.into()),
+                _ => {}
+            }
+        }
+        context
+    }
+
+    fn load(&self) -> Option<Config> {
+        Config::load(self.config.as_deref()).ok()
+    }
+
+    fn kind(&self) -> Option<Kind> {
+        self.kind.or_else(|| {
+            let target = self.target.as_deref()?;
+            if let Some((scheme, _)) = target.split_once("://") {
+                return scheme.parse().ok();
+            }
+            self.load()?.consoles.get(target)?.kind
+        })
+    }
+}
+
 fn complete_names(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
     let Some(prefix) = prefix.to_str() else {
         return Vec::new();
     };
-    let args = std::env::args_os().collect::<Vec<_>>();
-    let mut words = args.iter().skip_while(|arg| *arg != "--").skip(2);
-    let mut config = None;
-    while let Some(word) = words.next() {
-        if word == "--" {
-            break;
-        }
-        if word == "--config" || word == "-c" {
-            config = words.next().map(PathBuf::from);
-        } else if let Some(path) = word
-            .to_str()
-            .and_then(|word| word.strip_prefix("--config="))
-        {
-            config = Some(PathBuf::from(path));
-        }
+    let context = CompletionContext::read();
+    if context.kind.is_some() {
+        return Vec::new();
     }
-    let Ok(config) = Config::load(config.as_deref()) else {
+    let Some(config) = context.load() else {
         return Vec::new();
     };
     config
         .names()
-        .filter(|name| name.starts_with(prefix) && config.console(name).is_ok())
+        .filter(|name| name.starts_with(prefix))
+        .filter_map(|name| {
+            config.console(name).ok().map(|console| {
+                CompletionCandidate::new(name).help(Some(console.kind.as_str().into()))
+            })
+        })
+        .collect()
+}
+
+fn complete_views(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = prefix.to_str() else {
+        return Vec::new();
+    };
+    let context = CompletionContext::read();
+    let named = context
+        .kind
+        .is_none()
+        .then(|| context.load()?.console(context.target.as_deref()?).ok())
+        .flatten();
+    let views = named.map_or_else(
+        || {
+            context
+                .kind()
+                .map_or_else(|| ViewKind::ALL.to_vec(), |kind| kind.views().to_vec())
+        },
+        |console| console.views.into_iter().map(|view| view.kind).collect(),
+    );
+    views
+        .into_iter()
+        .map(ViewKind::as_str)
+        .filter(|view| view.starts_with(prefix))
         .map(CompletionCandidate::new)
+        .collect()
+}
+
+fn complete_options(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = prefix.to_str() else {
+        return Vec::new();
+    };
+    let kind = CompletionContext::read().kind();
+    if let Some((key, value)) = prefix.split_once('=') {
+        let values: &[&str] = match key {
+            "keymap" => &["de", "us"],
+            "read_only" | "view_only" | "resize_remote" | "allow_remote" | "allow_insecure"
+            | "keep" | "close_others" => &["true", "false"],
+            _ => &[],
+        };
+        return values
+            .iter()
+            .filter(|candidate| candidate.starts_with(value))
+            .map(|candidate| CompletionCandidate::new(format!("{key}={candidate}")))
+            .collect();
+    }
+    console_core::config::Entry::setting_names(kind)
+        .into_iter()
+        .filter(|setting| setting.starts_with(prefix))
+        .map(|setting| CompletionCandidate::new(format!("{setting}=")))
         .collect()
 }
 
@@ -206,6 +349,9 @@ fn completions(shell: Shell) -> Result<()> {
     match shell {
         Shell::Bash => {
             Bash.write_registration(COMPLETION_ENV, "console", "console", "console", &mut out)?
+        }
+        Shell::Fish => {
+            Fish.write_registration(COMPLETION_ENV, "console", "console", "console", &mut out)?
         }
         Shell::Zsh => {
             use std::io::Write;
@@ -229,10 +375,22 @@ fn completions(shell: Shell) -> Result<()> {
     Ok(())
 }
 
+fn pick(config: Config, read_only: bool, display: &DisplayArgs) -> Result<i32> {
+    let fullscreen = display.fullscreen(config.tui.fullscreen);
+    tui::pick(config, read_only, fullscreen)
+}
+
 fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
     let (console, settings) = resolve(config, args)?;
     let view = console.view(args.view)?.clone();
-    run::session(&console, || tui::show(&console, &view, &settings))
+    run::session(&console, || {
+        tui::show(
+            &console,
+            &view,
+            &settings,
+            args.display.fullscreen(settings.fullscreen),
+        )
+    })
 }
 
 fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
@@ -323,6 +481,26 @@ fn json_str(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fullscreen_preferences_and_cli_overrides() {
+        let implicit = Cli::try_parse_from(["console"]).unwrap();
+        assert!(implicit.open.display.fullscreen(None));
+        assert!(!implicit.open.display.fullscreen(Some(false)));
+        for flag in ["--fullscreen", "--full", "--fs"] {
+            let cli = Cli::try_parse_from(["console", flag]).unwrap();
+            assert!(cli.open.display.fullscreen(Some(false)));
+        }
+        for flag in ["--no-fullscreen", "--no-full", "--no-fs"] {
+            let cli = Cli::try_parse_from(["console", "tui", flag]).unwrap();
+            let Some(Cmd::Tui(tui)) = cli.command else {
+                panic!("expected tui");
+            };
+            assert!(!tui.display.fullscreen(Some(true)));
+        }
+        let cli = Cli::try_parse_from(["console", "--fs", "--no-fs"]).unwrap();
+        assert!(!cli.open.display.fullscreen(None));
+    }
+
     use super::*;
 
     #[test]

@@ -66,6 +66,15 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub const ALL: [Self; 6] = [
+        Self::Vnc,
+        Self::Rdp,
+        Self::Pikvm,
+        Self::Openstack,
+        Self::Oci,
+        Self::Command,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vnc => "vnc",
@@ -87,7 +96,7 @@ impl Kind {
         }
     }
 
-    fn views(self) -> &'static [ViewKind] {
+    pub fn views(self) -> &'static [ViewKind] {
         match self {
             Self::Vnc | Self::Pikvm => &[ViewKind::Vnc],
             Self::Rdp => &[ViewKind::Rdp],
@@ -138,6 +147,8 @@ pub enum ViewKind {
 }
 
 impl ViewKind {
+    pub const ALL: [Self; 5] = [Self::Vnc, Self::Rdp, Self::Serial, Self::Log, Self::Auto];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Vnc => "vnc",
@@ -276,6 +287,23 @@ macro_rules! entry_fields {
 }
 
 impl Entry {
+    /// Setting names accepted for KIND, or all settings when unknown.
+    pub fn setting_names(kind: Option<Kind>) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        macro_rules! add {
+            ($($field:ident: $kinds:expr,)*) => {
+                $(
+                    let kinds: Option<&[Kind]> = $kinds;
+                    if kind.is_none_or(|kind| kinds.is_none_or(|allowed| allowed.contains(&kind))) {
+                        names.push(stringify!($field));
+                    }
+                )*
+            };
+        }
+        entry_fields!(add);
+        names
+    }
+
     /// Fill what this entry leaves unset from DEFAULTS.
     pub fn with_defaults(mut self, defaults: &Entry) -> Self {
         macro_rules! fill {
@@ -713,6 +741,7 @@ pub struct Config {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiSettings {
+    pub fullscreen: Option<bool>,
     #[serde(default)]
     pub keys: BTreeMap<String, Vec<String>>,
 }
@@ -760,6 +789,7 @@ impl Config {
         self.defaults = other.defaults.with_defaults(&self.defaults);
         self.consoles.extend(other.consoles);
         self.tui.keys.extend(other.tui.keys);
+        self.tui.fullscreen = other.tui.fullscreen.or(self.tui.fullscreen);
         self
     }
 

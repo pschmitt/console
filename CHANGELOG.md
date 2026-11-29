@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Graphical views hide the top row by default. Set `tui.fullscreen` or pass `--fs` / `--no-fs`.
+- Shell completions offer provider types and context-aware views and settings.
+- `--insecure` replaces `--allow-remote` for direct VNC. The older flag remains an alias.
+
 - The console picker shows provider labels, search, selected console details and a keybinding guide.
 - Configure picker and viewer keys in `[tui.keys]`. Ctrl+Alt+Q exits the TUI directly.
 - Interactive progress uses compact provider labels and shorter OCI messages.

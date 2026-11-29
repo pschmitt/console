@@ -62,7 +62,7 @@ pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console
         .map_err(|e| {
             let message = format!("{e:#}");
             if message.contains("set allow_remote") {
-                anyhow::anyhow!("{message} (--allow-remote on the command line)")
+                anyhow::anyhow!("{message} (--insecure on the command line)")
             } else {
                 e
             }
@@ -215,7 +215,7 @@ mod tests {
         assert_eq!(vnc(&c).username.as_deref(), Some("me"));
         assert!(resolve(&Config::default(), "vnc://u:pw@127.0.0.1", &args("")).is_err());
         let err = resolve(&Config::default(), "vnc://10.1.1.1", &args("")).unwrap_err();
-        assert!(format!("{err:#}").contains("--allow-remote"), "{err:#}");
+        assert!(format!("{err:#}").contains("--insecure"), "{err:#}");
         let c = resolve(
             &Config::default(),
             "vnc://10.1.1.1?allow_remote=true",
