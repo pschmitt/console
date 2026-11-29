@@ -12,7 +12,7 @@ use console_core::viewer::{KeyHints, PaneOptions, Viewer};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
@@ -701,7 +701,6 @@ fn force_read_only(console: &mut Console) {
 mod tests {
     use super::*;
     use console_core::config::ViewKind;
-    use ratatui::crossterm::event::KeyEvent;
 
     fn config() -> Config {
         Config::parse(
