@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail};
 use ironrdp::connector::connection_activation::ConnectionActivationState;
 use ironrdp::connector::{self, ClientConnector, Credentials};
 use ironrdp::core::WriteBuf;
+use ironrdp::dvc::DrdynvcClient;
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::pdu::gcc::KeyboardType;
 use ironrdp::pdu::geometry::{InclusiveRectangle, Rectangle};
@@ -24,8 +25,14 @@ use tracing::instrument::WithSubscriber;
 use x509_cert::der::Decode;
 
 use crate::config::RdpEndpoint;
+use crate::vnc::api::{ResizeStatus, ScreenInfo};
 use crate::vnc::keymap::Layout;
-use crate::vnc::{Backend, Input, Key, Pointer, Rect, Update};
+use crate::vnc::{Backend, Input, Key, Pointer, Rect, ScreenLayout, Update};
+
+mod clipboard;
+mod display;
+use clipboard::Clipboard;
+use display::{DisplayControl, display_limit, resize_dimensions, resize_frame};
 
 type Wire = TokioFramed<TlsStream<TcpStream>>;
 
@@ -53,7 +60,10 @@ impl Backend for Rdp {
     }
 
     async fn send(&self, input: Input) -> Result<()> {
-        if matches!(input, Input::Key(_) | Input::Pointer(_)) {
+        if matches!(
+            input,
+            Input::Key(_) | Input::Pointer(_) | Input::Clipboard(_) | Input::Resize { .. }
+        ) {
             self.input.send(input).await.context("RDP session ended")?;
         }
         Ok(())
@@ -77,6 +87,7 @@ pub(crate) async fn connect(
     username: Option<&str>,
     password: Option<&str>,
     keymap: Option<Layout>,
+    allow_clipboard: bool,
 ) -> Result<Rdp> {
     let username = username.context("an RDP console needs a username")?;
     let password = password.context("set password_file or password_command for RDP")?;
@@ -86,9 +97,11 @@ pub(crate) async fn connect(
             (Some(domain.to_owned()), name)
         });
     let config = connector_config(username, password, domain, keymap);
+    let clipboard = (target.clipboard && allow_clipboard).then(Clipboard::default);
     let (result, wire) = tokio::time::timeout(
         Duration::from_secs(30),
-        establish(target, config).with_subscriber(tracing::subscriber::NoSubscriber::default()),
+        establish(target, config, clipboard.as_ref())
+            .with_subscriber(tracing::subscriber::NoSubscriber::default()),
     )
     .await
     .context("RDP connection timed out")??;
@@ -98,7 +111,10 @@ pub(crate) async fn connect(
     let (input, commands) = mpsc::channel(64);
     let (output, updates) = mpsc::channel(1);
     let task = tokio::spawn(async move {
-        if let Err(error) = run(wire, result, commands, &output).await {
+        if let Err(error) = run(wire, result, commands, &output, clipboard)
+            .with_subscriber(tracing::subscriber::NoSubscriber::default())
+            .await
+        {
             let _ = output.send(Err(error)).await;
         }
     });
@@ -173,6 +189,7 @@ impl ironrdp_tokio::NetworkClient for NoKdc {
 async fn establish(
     target: &RdpEndpoint,
     config: connector::Config,
+    clipboard: Option<&Clipboard>,
 ) -> Result<(connector::ConnectionResult, Wire)> {
     let tls = crate::pikvm::desktop_tls_config(target.fingerprint, target.ca_file.as_deref())?;
     let socket = TcpStream::connect((target.host.as_str(), target.port))
@@ -180,6 +197,12 @@ async fn establish(
         .context("cannot connect to RDP server")?;
     socket.set_nodelay(true)?;
     let mut connector = ClientConnector::new(config, socket.local_addr()?);
+    connector.attach_static_channel(
+        DrdynvcClient::new().with_dynamic_channel(DisplayControl::default()),
+    );
+    if let Some(clipboard) = clipboard {
+        connector.attach_static_channel(clipboard.channel());
+    }
     let mut framed = TokioFramed::new(socket);
     let upgrade = ironrdp_tokio::connect_begin(&mut framed, &mut connector)
         .await
@@ -240,6 +263,7 @@ async fn run(
     result: connector::ConnectionResult,
     mut commands: mpsc::Receiver<Input>,
     updates: &mpsc::Sender<Result<Update>>,
+    mut clipboard: Option<Clipboard>,
 ) -> Result<()> {
     let (mut reader, mut writer) = ironrdp_tokio::split_tokio_framed(wire);
     let mut image = DecodedImage::new(
@@ -263,6 +287,8 @@ async fn run(
     updates.send(Ok(Update::Scancodes)).await?;
 
     let mut buttons = 0;
+    let mut layout_announced = false;
+    let mut requested = None;
     loop {
         let outputs = tokio::select! {
             frame = reader.read_pdu() => {
@@ -274,12 +300,30 @@ async fn run(
                 let events = match input {
                     Input::Key(key) => key_events(key),
                     Input::Pointer(pointer) => pointer_events(pointer, &mut buttons),
+                    Input::Clipboard(text) => {
+                        if let Some(clipboard) = &mut clipboard {
+                            clipboard.queue(text);
+                        }
+                        Vec::new()
+                    }
+                    Input::Resize { width, height, .. } => {
+                        if let Some((channel, limit)) = display_limit(&mut stage)
+                            && let Some(size) = resize_dimensions(width, height, limit)
+                            && size != (image.width(), image.height()) && requested != Some(size)
+                        {
+                            let frame = resize_frame(&mut stage, channel, size)?;
+                            writer.write_all(&frame).await?;
+                            requested = Some(size);
+                        }
+                        Vec::new()
+                    }
                     _ => continue,
                 };
                 if events.is_empty() {
-                    continue;
+                    Ok(Vec::new())
+                } else {
+                    stage.process_fastpath_input(&mut image, &events)
                 }
-                stage.process_fastpath_input(&mut image, &events)
             }
         }
         .map_err(|_| anyhow::anyhow!("invalid RDP session message"))?;
@@ -341,11 +385,64 @@ async fn run(
                     stage.set_share_id(share_id);
                     stage.set_enable_server_pointer(server_pointer);
                     updates.send(Ok(Update::Resolution(size.into()))).await?;
+                    if layout_announced {
+                        let matched = requested.take() == Some(size);
+                        updates.send(Ok(screen_layout(size, matched))).await?;
+                    }
                 }
                 _ => {}
             }
         }
+        if !layout_announced && display_limit(&mut stage).is_some() {
+            layout_announced = true;
+            updates
+                .send(Ok(screen_layout((image.width(), image.height()), false)))
+                .await?;
+        }
+        if let Some(clipboard) = &mut clipboard {
+            let changes = clipboard
+                .flush(&mut stage)
+                .map_err(|_| anyhow::anyhow!("RDP clipboard exchange failed"))?;
+            for frame in changes.frames {
+                writer.write_all(&frame).await?;
+            }
+            if let Some(text) = changes.text {
+                updates.send(Ok(Update::Clipboard(text))).await?;
+            }
+            if changes.paste {
+                let events = [
+                    FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x1d),
+                    FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x2f),
+                    FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x2f),
+                    FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x1d),
+                ];
+                for output in stage
+                    .process_fastpath_input(&mut image, &events)
+                    .map_err(|_| anyhow::anyhow!("cannot paste into RDP desktop"))?
+                {
+                    if let ActiveStageOutput::ResponseFrame(frame) = output {
+                        writer.write_all(&frame).await?;
+                    }
+                }
+            }
+        }
     }
+}
+
+fn screen_layout(size: (u16, u16), requested: bool) -> Update {
+    Update::Layout(ScreenLayout {
+        screen: size.into(),
+        screens: vec![ScreenInfo {
+            id: 0,
+            x: 0,
+            y: 0,
+            width: size.0,
+            height: size.1,
+            flags: 0,
+        }],
+        reason: u16::from(requested),
+        status: ResizeStatus::Success,
+    })
 }
 
 fn pixels(image: &DecodedImage, rect: InclusiveRectangle) -> Result<Update> {

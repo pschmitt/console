@@ -12,11 +12,12 @@ repository = "https://github.com/pschmitt/console"
 
 [workspace.dependencies]
 anyhow = "1"
+base64 = "0.22"
 clap = { version = "4.5", features = ["derive", "wrap_help", "env"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 flate2 = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-ironrdp = { version = "0.17", default-features = false, features = ["connector", "core", "graphics", "pdu", "session"] }
+ironrdp = { version = "0.17", default-features = false, features = ["cliprdr", "connector", "core", "displaycontrol", "dvc", "graphics", "pdu", "session", "svc"] }
 ironrdp-tokio = "0.10"
 libc = "0.2"
 ratatui = "0.30"

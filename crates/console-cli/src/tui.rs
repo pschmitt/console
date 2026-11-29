@@ -1,15 +1,18 @@
 //! The picker (a list of the configured consoles) and the full-screen
 //! graphical viewer.
 
-use std::io;
+use std::io::{self, Write};
 use std::time::Duration;
+
+use base64::Engine as _;
 
 use anyhow::Result;
 use console_core::config::{Config, Console, Target, View};
 use console_core::viewer::{KeyHints, PaneOptions, Viewer};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEventKind, KeyModifiers,
 };
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout};
@@ -100,6 +103,7 @@ fn viewer_loop(
         anyhow::bail!("not a graphical view");
     };
     let mut viewer = Viewer::new(endpoint.clone());
+    let _paste = BracketedPaste::enable(viewer.clipboard_enabled());
     viewer.set_chrome(!fullscreen);
     viewer.set_key_hints(KeyHints {
         toggle_input: keys.hint(Action::ToggleInput).into(),
@@ -115,6 +119,9 @@ fn viewer_loop(
     let exit = loop {
         viewer.start();
         viewer.pump();
+        if let Some(text) = viewer.take_clipboard() {
+            let _ = write_clipboard(&mut io::stdout().lock(), &text);
+        }
         screen.terminal().draw(|f| {
             let opts = PaneOptions {
                 title: &title,
@@ -153,6 +160,7 @@ fn viewer_loop(
             Event::Mouse(m) => {
                 viewer.mouse(m);
             }
+            Event::Paste(text) => viewer.paste(text),
             Event::Resize(..) => viewer.resized(),
             Event::FocusLost => viewer.release(),
             _ => {}
@@ -161,6 +169,39 @@ fn viewer_loop(
     viewer.release();
     viewer.shutdown(!matches!(exit, Exit::Quit));
     Ok(exit)
+}
+
+struct BracketedPaste(bool);
+
+impl BracketedPaste {
+    fn enable(enabled: bool) -> Self {
+        Self(enabled && execute!(io::stdout(), EnableBracketedPaste).is_ok())
+    }
+}
+
+impl Drop for BracketedPaste {
+    fn drop(&mut self) {
+        if self.0 {
+            let _ = execute!(io::stdout(), DisableBracketedPaste);
+        }
+    }
+}
+
+fn write_clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
+    use console_core::viewer::graphics::transport;
+    let data = base64::engine::general_purpose::STANDARD.encode(text);
+    let sequence = format!("\x1b]52;c;{data}\x07");
+    if transport::in_tmux() {
+        if !transport::pane_is_active() {
+            return Ok(());
+        }
+        let mut wrapped = Vec::new();
+        transport::append_passthrough(&mut wrapped, sequence.as_bytes());
+        out.write_all(&wrapped)?;
+    } else {
+        out.write_all(sequence.as_bytes())?;
+    }
+    out.flush()
 }
 
 /// One row of the picker.

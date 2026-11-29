@@ -180,6 +180,7 @@ pub struct Viewer {
     view_only: Option<bool>,
     /// What the pane says: the current step, or why the session ended.
     note: String,
+    remote_clipboard: Option<String>,
     /// The last session ended; it is not started again until a restart.
     ended: Option<Instant>,
     /// The next start makes room whatever the configuration says (OCI).
@@ -204,6 +205,7 @@ impl Viewer {
             more: false,
             view_only: None,
             note: String::new(),
+            remote_clipboard: None,
             ended: None,
             force: false,
         }
@@ -236,6 +238,26 @@ impl Viewer {
     /// started).
     pub fn ended(&self) -> Option<&str> {
         self.ended.map(|_| self.note.as_str())
+    }
+
+    pub fn clipboard_enabled(&self) -> bool {
+        !self.endpoint.read_only
+            && matches!(&self.endpoint.source, VncSource::Rdp(rdp) if rdp.clipboard)
+    }
+
+    /// Submit text from an explicit terminal paste.
+    pub fn paste(&mut self, text: String) {
+        if self.view_only() || !self.clipboard_enabled() {
+            return;
+        }
+        if let Some(run) = &self.run {
+            run.session.send(Input::Clipboard(text));
+        }
+    }
+
+    /// Take the latest text copied from the remote desktop.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.remote_clipboard.take().filter(|_| !self.view_only())
     }
 
     /// Does the keyboard stay with the host application?
@@ -373,6 +395,8 @@ impl Viewer {
 
     /// Take what the session has produced since the last turn of the loop.
     pub fn pump(&mut self) {
+        let input_enabled = !self.view_only();
+        let clipboard = input_enabled && self.clipboard_enabled();
         let Some(run) = self.run.as_mut() else { return };
         let renderer = &mut self.renderer;
         let mut ended = None;
@@ -409,6 +433,8 @@ impl Viewer {
                     }
                 }
                 Event::Layout(layout) => run.layout = Some(layout),
+                Event::Clipboard(text) if clipboard => self.remote_clipboard = Some(text),
+                Event::Clipboard(_) => {}
                 Event::Scancodes => {
                     if std::env::var_os(TRACE_ENV).is_some() {
                         eprintln!("[{TRACE_ENV}] the server takes scancodes");
@@ -424,7 +450,8 @@ impl Viewer {
         }
         // The remote desktop is asked to follow the pane once the pane has
         // held still for a moment (only with `resize_remote`).
-        if ended.is_none()
+        if input_enabled
+            && ended.is_none()
             && let Some((want, since)) = run.resize
             && since.elapsed() >= RESIZE_DELAY
             && let Some(layout) = &run.layout

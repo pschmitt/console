@@ -24,8 +24,15 @@ client connects over TLS, with either Network Level Authentication
 authenticating. Configure `tls_fingerprint` or `ca_file` for a server
 certificate outside the public trust roots.
 
-RDP uses a fixed desktop size for the session and scales the picture to
-the terminal. Clipboard sharing is unavailable.
+The viewer scales the picture to the terminal. Set `resize_remote = true`
+to have the remote desktop follow the pane when the server offers the RDP
+Display Control channel.
+
+Set `clipboard = true` for text clipboard sharing when the server allows
+clipboard redirection. Paste with your
+terminal's usual paste shortcut. Copying inside the remote desktop writes
+to the terminal clipboard through OSC 52. The terminal must allow OSC 52
+clipboard writes. Text is limited to 64 KiB per copy or paste.
 
 ## `pikvm`
 

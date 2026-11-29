@@ -72,6 +72,7 @@ pub enum Event {
         from: (u16, u16),
     },
     Layout(ScreenLayout),
+    Clipboard(String),
     /// The server takes keys by scancode.
     Scancodes,
     /// Progress, for the status line.
@@ -84,6 +85,7 @@ impl Event {
     fn cost(&self) -> usize {
         match self {
             Event::Bgra(_, data) | Event::Rgb(_, data) => data.len() + EVENT_COST,
+            Event::Clipboard(text) => text.len() + EVENT_COST,
             _ => EVENT_COST,
         }
     }
@@ -116,6 +118,7 @@ impl Queue {
     fn push(&mut self, event: Event) {
         match &event {
             // Only the latest of these is of any use.
+            Event::Clipboard(..) => self.events.retain(|e| !matches!(e, Event::Clipboard(..))),
             Event::Layout(..) => self.events.retain(|e| !matches!(e, Event::Layout(..))),
             Event::Status(..) => self.events.retain(|e| !matches!(e, Event::Status(..))),
             // A new size supersedes every pixel that came before it.
@@ -399,12 +402,16 @@ async fn run(endpoint: VncEndpoint, shared: &Shared, mut rx: mpsc::Receiver<Inpu
                 let vnc = Vnc::new(addr, password.as_deref().cloned(), options);
                 vnc.connect().await.map(Live::Vnc).map_err(connect_error)
             }
-            VncSource::Rdp(opts) => {
-                crate::rdp::connect(opts, endpoint.username.as_deref(), secret, endpoint.keymap)
-                    .await
-                    .map(Live::Rdp)
-                    .map_err(|e| format!("{e:#}"))
-            }
+            VncSource::Rdp(opts) => crate::rdp::connect(
+                opts,
+                endpoint.username.as_deref(),
+                secret,
+                endpoint.keymap,
+                !endpoint.read_only,
+            )
+            .await
+            .map(Live::Rdp)
+            .map_err(|e| format!("{e:#}")),
             VncSource::PiKvm(opts) => {
                 let password = password
                     .as_ref()
@@ -710,11 +717,12 @@ async fn pump(
                         }
                     }
                     Ok(Update::Copy { dst, from }) => shared.push(Event::Copy { dst, from }).await,
+                    Ok(Update::Clipboard(text)) => shared.push(Event::Clipboard(text)).await,
                     Ok(Update::Layout(layout)) => shared.push(Event::Layout(layout)).await,
                     Ok(Update::Scancodes) => shared.push(Event::Scancodes).await,
                     Ok(Update::FrameEnd) => refresh_at = Some(Instant::now() + REFRESH_GAP),
                     Ok(Update::Pushing(p)) => pushing = p,
-                    // Clipboard, cursor shape, lock keys, bell and latency
+                    // Cursor shape, lock keys, bell and latency
                     // probes are not used by the dashboard.
                     Ok(_) => {}
                 }

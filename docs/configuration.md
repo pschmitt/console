@@ -141,6 +141,8 @@ has to resolve to a loopback address (an SSH tunnel, a local proxy) unless
 | `tls_fingerprint` | Pin the remote certificate by its SHA-256 fingerprint | |
 | `ca_file` | Extra PEM CA certificates | |
 | `view_only`, `keymap` | Terminal viewer input settings | |
+| `resize_remote` | Fit the remote desktop to the pane when the server supports Display Control | `false` |
+| `clipboard` | Share text with the terminal clipboard | `false` |
 
 Use either `tls_fingerprint` or `ca_file`. A fingerprint also works when
 an SSH tunnel exposes the server as `127.0.0.1`. Supply credentials using

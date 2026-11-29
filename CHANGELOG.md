@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- RDP supports opt-in text clipboard sharing and remote desktop resizing.
+
 - Graphical views hide the top row by default. Set `tui.fullscreen` or pass `--fs` / `--no-fs`.
 - Shell completions offer provider types and context-aware views and settings.
 - `--insecure` replaces `--allow-remote` for direct VNC. The older flag remains an alias.

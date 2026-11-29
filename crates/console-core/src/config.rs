@@ -219,6 +219,7 @@ pub struct Entry {
     pub quality: Option<u8>,
     pub compression: Option<u8>,
     pub resize_remote: Option<bool>,
+    pub clipboard: Option<bool>,
     pub keymap: Option<String>,
 
     // OpenStack.
@@ -265,7 +266,8 @@ macro_rules! entry_fields {
             view_only: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             quality: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
             compression: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
-            resize_remote: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            clipboard: Some(&[Kind::Rdp]),
+            resize_remote: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci]),
             keymap: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             server: Some(&[Kind::Openstack]),
             cloud: Some(&[Kind::Openstack]),
@@ -486,6 +488,7 @@ impl Entry {
             port,
             fingerprint,
             ca_file,
+            clipboard: self.clipboard.unwrap_or(false),
         })
     }
 
@@ -658,6 +661,7 @@ fn expand(path: &str) -> String {
 /// The address and optional login name of an RDP server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RdpEndpoint {
+    pub clipboard: bool,
     pub host: String,
     pub port: u16,
     pub fingerprint: Option<[u8; 32]>,
