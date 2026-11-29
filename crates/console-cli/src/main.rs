@@ -507,10 +507,17 @@ fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
                     .join(",");
                 let mode = if c.read_only { " (ro)" } else { "" };
                 let padding = " ".repeat(16usize.saturating_sub(views.len() + mode.len()));
-                let provider = format!("{:type_width$}", icons::label(c.kind, icons));
+                let (icon, label_width) = if icons {
+                    (
+                        format!("{} ", paint(icons::glyph(c.kind), icons::palette(c.kind).1)),
+                        type_width - 2,
+                    )
+                } else {
+                    (String::new(), type_width)
+                };
+                let provider = c.kind.as_str();
                 println!(
-                    "{name}  {}  {}{}{padding}  {}",
-                    paint(&provider, icons::palette(c.kind).1),
+                    "{name}  {icon}{provider:label_width$}  {}{}{padding}  {}",
                     paint(&views, "2"),
                     paint(mode, "33"),
                     c.description.as_deref().unwrap_or("")

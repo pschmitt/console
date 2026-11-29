@@ -412,23 +412,23 @@ impl Picker {
                 .iter()
                 .map(|&i| {
                     let row = &self.rows[i];
-                    let badge = match &row.console {
-                        Ok(c) => Span::styled(
-                            format!(
-                                "{:<width$}",
-                                crate::icons::label(c.kind, self.icons),
-                                width = if self.icons { 12 } else { 10 }
-                            ),
-                            Style::new().fg(crate::icons::palette(c.kind).0),
-                        ),
-                        Err(_) => Span::raw(if self.icons {
-                            "invalid     "
-                        } else {
-                            "invalid   "
-                        })
-                        .red(),
-                    };
-                    ListItem::new(Line::from(vec![badge, Span::raw(row.name.as_str()).bold()]))
+                    let mut spans = Vec::new();
+                    let width = if self.icons { 12 } else { 10 };
+                    match &row.console {
+                        Ok(c) => {
+                            if self.icons {
+                                spans.push(
+                                    Span::raw(crate::icons::glyph(c.kind))
+                                        .fg(crate::icons::palette(c.kind).0),
+                                );
+                                spans.push(Span::raw(" "));
+                            }
+                            spans.push(Span::raw(format!("{:10}", c.kind.as_str())));
+                        }
+                        Err(_) => spans.push(Span::raw(format!("{:width$}", "invalid")).red()),
+                    }
+                    spans.push(Span::raw(row.name.as_str()).bold());
+                    ListItem::new(Line::from(spans))
                 })
                 .collect::<Vec<_>>();
             if items.is_empty() {
@@ -449,7 +449,7 @@ impl Picker {
                 let list = List::new(items)
                     .block(border)
                     .highlight_symbol("▌ ")
-                    .highlight_style(Style::new().bg(Color::Rgb(31, 48, 65)).fg(Color::White));
+                    .highlight_style(Style::new().bg(Color::Rgb(31, 48, 65)));
                 f.render_stateful_widget(list, list_area, &mut self.state);
             }
             if let (Some(area), Some(i)) = (detail_area, self.selected()) {
