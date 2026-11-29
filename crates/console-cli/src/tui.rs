@@ -1,6 +1,7 @@
 //! The picker (a list of the configured consoles) and the full-screen
 //! graphical viewer.
 
+use std::cell::{Cell, RefCell};
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -8,7 +9,7 @@ use base64::Engine as _;
 
 use anyhow::Result;
 use console_core::config::{Config, Console, Target, View};
-use console_core::viewer::{KeyHints, PaneOptions, Viewer};
+use console_core::viewer::{KeyHints, PaneOptions, Viewer, loading_screen, render_loading};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -91,6 +92,13 @@ pub fn show(
     Ok(0)
 }
 
+const DOUBLE_ESCAPE_WINDOW: Duration = Duration::from_millis(350);
+
+struct PendingEscape {
+    deadline: Instant,
+    forward: bool,
+}
+
 fn viewer_loop(
     screen: &mut Screen,
     console: &Console,
@@ -116,7 +124,8 @@ fn viewer_loop(
         Some(d) => format!(" {} · {} ", console.name, d),
         None => format!(" {} ", console.name),
     };
-    let detach = keys.hint(Action::Detach);
+    let detach = format!("{} / Esc Esc", keys.hint(Action::Detach));
+    let mut escape: Option<PendingEscape> = None;
     let exit = loop {
         viewer.start();
         viewer.pump();
@@ -130,17 +139,33 @@ fn viewer_loop(
                 border: Style::new().dim(),
                 obscured: false,
                 fullscreen: true,
-                detach_key: detach,
+                detach_key: &detach,
                 more_views,
             };
             viewer.draw(f, f.area(), &opts);
         })?;
         viewer.draw_image();
-        if !event::poll(Duration::from_millis(viewer.poll_ms()))? {
+        let now = Instant::now();
+        if escape
+            .as_ref()
+            .is_some_and(|pending| now >= pending.deadline)
+            && escape.take().is_some_and(|pending| pending.forward)
+        {
+            viewer.send_key(KeyCode::Esc, KeyModifiers::NONE);
+        }
+        let poll = Duration::from_millis(viewer.poll_ms());
+        let poll = escape.as_ref().map_or(poll, |pending| {
+            poll.min(pending.deadline.saturating_duration_since(now))
+        });
+        if !event::poll(poll)? {
             continue;
         }
         match event::read()? {
             Event::Key(k) if matches!(k.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+                let bare_escape = k.code == KeyCode::Esc && k.modifiers.is_empty();
+                if !bare_escape && escape.take().is_some_and(|pending| pending.forward) {
+                    viewer.send_key(KeyCode::Esc, KeyModifiers::NONE);
+                }
                 if keys.is(Action::Quit, k) || (!viewer.framed() && is_interrupt(k)) {
                     break Exit::Quit;
                 } else if keys.is(Action::Detach, k) {
@@ -154,7 +179,21 @@ fn viewer_loop(
                 } else if viewer.view_only() && keys.is(Action::Back, k) {
                     // Nothing goes to the desktop: q and Esc are free.
                     break Exit::Back;
-                } else {
+                } else if bare_escape && k.kind == KeyEventKind::Press {
+                    let now = Instant::now();
+                    if let Some(pending) = escape.take() {
+                        if now < pending.deadline {
+                            break Exit::Back;
+                        }
+                        if pending.forward {
+                            viewer.send_key(KeyCode::Esc, KeyModifiers::NONE);
+                        }
+                    }
+                    escape = Some(PendingEscape {
+                        deadline: now + DOUBLE_ESCAPE_WINDOW,
+                        forward: viewer.framed() && !viewer.view_only(),
+                    });
+                } else if !bare_escape || escape.is_none() {
                     viewer.send_key(k.code, k.modifiers);
                 }
             }
@@ -163,13 +202,78 @@ fn viewer_loop(
             }
             Event::Paste(text) => viewer.paste(text),
             Event::Resize(..) => viewer.resized(),
-            Event::FocusLost => viewer.release(),
+            Event::FocusLost => {
+                escape = None;
+                viewer.release();
+            }
             _ => {}
         }
     };
     viewer.release();
     viewer.shutdown(!matches!(exit, Exit::Quit));
     Ok(exit)
+}
+
+/// Keep the picker on screen during OCI setup. OpenSSH still owns the
+/// terminal once the serial connection is ready.
+fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) -> Result<i32> {
+    let Target::OciSerial(opts) = &view.target else {
+        return screen.suspend(|| crate::run::external(console, view));
+    };
+    if console.read_only {
+        return crate::run::external(console, view);
+    }
+
+    let started = Instant::now();
+    let last_draw = Cell::new(None);
+    let cancelled = Cell::new(false);
+    let note = RefCell::new(String::new());
+    let screen = RefCell::new(screen);
+    let heading = format!("Opening the OCI serial console · {}", console.name);
+    let result = console_core::oci::run_with_progress(
+        opts,
+        &|| {
+            let cancel = event::poll(Duration::ZERO)?
+                && matches!(
+                    event::read()?,
+                    Event::Key(key) if key.kind == KeyEventKind::Press
+                        && (is_interrupt(key) || keys.is(Action::Detach, key))
+                );
+            if cancel {
+                cancelled.set(true);
+                note.replace("Cancelling the console connection".into());
+            }
+            let now = Instant::now();
+            if cancel
+                || last_draw
+                    .get()
+                    .is_none_or(|last| now - last >= Duration::from_millis(100))
+            {
+                last_draw.set(Some(now));
+                screen.borrow_mut().terminal().draw(|frame| {
+                    let mut lines = loading_screen(&heading, &note.borrow(), started.elapsed(), "");
+                    lines.truncate(4);
+                    if !cancel {
+                        lines.push(Line::from("Ctrl+C cancels".dim()));
+                    }
+                    render_loading(frame, frame.area(), lines);
+                })?;
+            }
+            if cancel {
+                anyhow::bail!("OCI console setup cancelled");
+            }
+            Ok(())
+        },
+        &|status| {
+            note.replace(status.to_owned());
+        },
+        &|| screen.borrow_mut().leave(),
+    );
+    let screen = screen.into_inner();
+    if screen.0.is_none() {
+        *screen = Screen::enter();
+    }
+    if cancelled.get() { Ok(0) } else { result }
 }
 
 struct BracketedPaste(bool);
@@ -656,7 +760,7 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
             let mut view = console.views[index].clone();
             loop {
                 if !view.target.graphical() {
-                    break screen.suspend(|| crate::run::external(&console, &view));
+                    break oci_serial(&mut screen, &console, &view, &keys);
                 }
                 match viewer_loop(
                     &mut screen,

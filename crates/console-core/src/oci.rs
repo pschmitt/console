@@ -96,10 +96,39 @@ pub struct Options {
 /// code: `ssh`'s own, or 128 plus the signal number when a signal ended the
 /// session. Errors are already sanitised.
 pub fn run(opts: &Options) -> Result<i32> {
+    run_serial(opts, None)
+}
+
+/// Run serial setup with progress callbacks, then hand the terminal to SSH.
+/// `poll` runs periodically during OCI setup and may return an error to cancel.
+/// `ready` runs only after setup, just before SSH takes the terminal.
+pub fn run_with_progress(
+    opts: &Options,
+    poll: &dyn Fn() -> Result<()>,
+    status: &dyn Fn(&str),
+    ready: &dyn Fn(),
+) -> Result<i32> {
+    run_serial(
+        opts,
+        Some(SerialProgress {
+            poll,
+            status,
+            ready,
+        }),
+    )
+}
+
+struct SerialProgress<'a> {
+    poll: &'a dyn Fn() -> Result<()>,
+    status: &'a dyn Fn(&str),
+    ready: &'a dyn Fn(),
+}
+
+fn run_serial(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
     // The signal state is process-wide: one session at a time.
     let _lock = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _signals = SignalGuard::install();
-    match session(opts) {
+    match session(opts, ui) {
         Ok(code) => Ok(code),
         Err(err) => match err.downcast_ref::<Interrupted>() {
             Some(Interrupted(sig)) => {
@@ -200,6 +229,7 @@ enum RunError {
     Spawn(io::Error),
     Timeout,
     Interrupted(i32),
+    Cancelled(anyhow::Error),
     Failed { code: Option<i32>, stderr: String },
 }
 
@@ -216,7 +246,11 @@ fn read_bounded<R: Read + Send + 'static>(mut r: R) -> thread::JoinHandle<Vec<u8
 /// killed when a signal arrives (there is nothing to clean up after it). A
 /// non-zero exit is an error that carries stderr (never shown as is, see
 /// [`explain`]).
-fn capture(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, RunError> {
+fn capture(
+    mut cmd: Command,
+    timeout: Duration,
+    poll: &dyn Fn() -> Result<()>,
+) -> Result<Vec<u8>, RunError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -235,6 +269,11 @@ fn capture(mut cmd: Command, timeout: Duration) -> Result<Vec<u8>, RunError> {
             let _ = child.kill();
             let _ = child.wait();
             return Err(RunError::Interrupted(sig));
+        }
+        if let Err(error) = poll() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RunError::Cancelled(error));
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -261,6 +300,7 @@ fn explain(what: &str, err: RunError) -> anyhow::Error {
         RunError::Spawn(e) => anyhow!("cannot run {what}: {e}"),
         RunError::Timeout => anyhow!("{what} timed out"),
         RunError::Interrupted(sig) => Interrupted(sig).into(),
+        RunError::Cancelled(error) => error,
         RunError::Failed { code, stderr } => {
             let code = code.map_or_else(|| "killed".to_string(), |c| format!("exit {c}"));
             anyhow!("{what} failed ({code}): {}", describe_failure(&stderr))
@@ -331,12 +371,13 @@ fn sanitize(text: &str) -> String {
 
 // ------------------------------------------------------------- oci client
 
-struct OciCli {
+struct OciCli<'a> {
+    poll: &'a dyn Fn() -> Result<()>,
     bin: PathBuf,
     global: Vec<OsString>,
 }
 
-impl OciCli {
+impl OciCli<'_> {
     fn new(opts: &Options) -> Self {
         let mut global: Vec<OsString> = Vec::new();
         let mut push = |flag: &str, value: &OsStr| {
@@ -368,6 +409,7 @@ impl OciCli {
             push("profile", OsStr::new(p));
         }
         Self {
+            poll: &|| Ok(()),
             bin: opts.oci_bin.clone().unwrap_or_else(|| PathBuf::from("oci")),
             global,
         }
@@ -393,7 +435,7 @@ impl OciCli {
     /// Run a read-only `oci` command and parse its JSON output. Empty output
     /// (what the CLI prints for an empty list) is `null`.
     fn json(&self, what: &str, cmd: Command, timeout: Duration) -> Result<Value> {
-        let out = capture(cmd, timeout).map_err(|e| explain(what, e))?;
+        let out = capture(cmd, timeout, self.poll).map_err(|e| explain(what, e))?;
         if out.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
         }
@@ -479,17 +521,13 @@ impl OciCli {
             "data.\"compartment-id\"",
             "--raw-output",
         ]);
-        match capture(cmd, LIST_TIMEOUT) {
+        match capture(cmd, LIST_TIMEOUT, self.poll) {
             Ok(out) => Ok(Some(String::from_utf8_lossy(&out).trim().to_string())
                 .filter(|c| c.starts_with("ocid1.") && is_ocid_text(c))),
             Err(RunError::Interrupted(sig)) => Err(Interrupted(sig).into()),
+            Err(RunError::Cancelled(error)) => Err(error),
             Err(_) => Ok(None),
         }
-    }
-
-    /// Wait until connection ID is ACTIVE; return its connection string.
-    fn wait_active(&self, id: &str) -> Result<String> {
-        self.wait_active_field(id, "connection-string", &check_signal)
     }
 
     /// Wait until connection ID is ACTIVE; return its string FIELD
@@ -774,7 +812,7 @@ struct Supervisor {
 
 impl Supervisor {
     fn start(
-        cli: &OciCli,
+        cli: &OciCli<'_>,
         target: &Target,
         pubkey: &Path,
         keep: bool,
@@ -844,14 +882,18 @@ impl Supervisor {
     }
 
     /// Wait for the new connection; return its OCID.
+    #[cfg(test)]
     fn wait_created(&mut self) -> Result<String> {
-        self.wait_created_with(&check_signal)
+        self.wait_created_with(&check_signal, None)
     }
 
-    /// Like [`Supervisor::wait_created`], with INTERRUPT checked in the loop:
-    /// its error ends the wait (the connection is still cleaned up by
-    /// [`Supervisor::finish`] or by dropping the supervisor).
-    fn wait_created_with(&mut self, interrupt: &dyn Fn() -> Result<()>) -> Result<String> {
+    /// Wait for the new connection and report progress while OCI frees the slot.
+    /// An interrupt ends the wait without abandoning the helper’s cleanup.
+    fn wait_created_with(
+        &mut self,
+        interrupt: &dyn Fn() -> Result<()>,
+        status: Option<&dyn Fn(&str)>,
+    ) -> Result<String> {
         let deadline = Instant::now() + CREATE_WAIT;
         loop {
             interrupt()?;
@@ -879,20 +921,15 @@ impl Supervisor {
                          delete`, and press Ctrl+R"
                     );
                 }
-                Ok(Event::Closing) => {
-                    if !self.quiet {
-                        crate::progress::waiting(
-                            "oci: ",
-                            "Closing the previous console connection",
-                        );
-                    }
-                }
-                Ok(Event::Waiting) => {
-                    if !self.quiet {
-                        crate::progress::waiting(
-                            "oci: ",
-                            "Waiting for OCI to release the console slot",
-                        );
+                Ok(event @ (Event::Closing | Event::Waiting)) => {
+                    let message = match event {
+                        Event::Closing => "Closing the previous console connection",
+                        _ => "Waiting for OCI to release the console slot",
+                    };
+                    if let Some(status) = status {
+                        status(message);
+                    } else if !self.quiet {
+                        crate::progress::waiting("oci: ", message);
                     }
                 }
                 Ok(_) => {}
@@ -1314,47 +1351,60 @@ fn resolve_identity(opts: &Options) -> Result<ResolvedIdentity> {
 
 // --------------------------------------------------------------- session
 
-fn session(opts: &Options) -> Result<i32> {
+fn session(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
+    let report = ui.as_ref().map_or(&info as &dyn Fn(&str), |ui| ui.status);
+    let poll = ui.as_ref().map(|ui| ui.poll);
+    let interrupt = || {
+        check_signal()?;
+        poll.map_or(Ok(()), |poll| poll())
+    };
+
+    if poll.is_some() {
+        report("Resolving the OCI instance");
+        interrupt()?;
+    }
     let identity = resolve_identity(opts)?;
-    let cli = OciCli::new(opts);
-
+    let mut cli = OciCli::new(opts);
+    if let Some(poll) = poll {
+        cli.poll = poll;
+    }
     let target = cli.resolve_instance(opts)?;
-    check_signal()?;
-    info(&format!("Connecting to {}", sanitize(opts.instance.trim())));
-
-    info("Requesting a console connection · usually under a minute");
-    // From here on, whatever happens (also to us), the helper deletes the
-    // connection that gets created.
+    interrupt()?;
+    report(&format!("Connecting to {}", sanitize(opts.instance.trim())));
+    report("Requesting a console connection · usually under a minute");
+    // The helper owns cleanup even if setup is cancelled before creation.
     let mut owner =
         Supervisor::start(&cli, &target, &identity.pubkey, opts.keep, opts.keep_others)?;
-    let result = serve(&cli, &mut owner, &target, &identity.key, opts);
+    owner.quiet = poll.is_some();
+
+    let mut handed_off = false;
+    let result = (|| {
+        let id = owner
+            .wait_created_with(&interrupt, poll.map(|_| report))
+            .context("no console connection")?;
+        interrupt()?;
+        let waiting = "Waiting for the connection to become active";
+        if poll.is_some() {
+            report(waiting);
+        } else {
+            crate::progress::waiting("oci: ", waiting);
+        }
+        let connstr = cli.wait_active_field(&id, "connection-string", &interrupt)?;
+        interrupt()?;
+        let console = parse_connection_string(&connstr, &id, &target.id)?;
+        let ssh_bin = opts.ssh_bin.clone().unwrap_or_else(|| PathBuf::from("ssh"));
+        let args = ssh_args(&console, &ssh_bin.to_string_lossy(), &identity.key);
+        if let Some(ui) = ui {
+            (ui.ready)();
+        }
+        handed_off = true;
+        crate::progress::ready();
+        eprintln!("oci: serial console: press Enter for a prompt, disconnect with ~.");
+        run_ssh(&ssh_bin, &args)
+    })();
     let interrupted = matches!(&result, Err(e) if e.downcast_ref::<Interrupted>().is_some());
-    owner.finish(interrupted);
+    owner.finish(interrupted || (poll.is_some() && !handed_off));
     result
-}
-
-/// The session proper, with the connection OWNER has created.
-fn serve(
-    cli: &OciCli,
-    owner: &mut Supervisor,
-    target: &Target,
-    key: &Path,
-    opts: &Options,
-) -> Result<i32> {
-    let id = owner.wait_created().context("no console connection")?;
-    check_signal()?;
-
-    crate::progress::waiting("oci: ", "Waiting for the connection to become active");
-    let connstr = cli.wait_active(&id)?;
-    check_signal()?;
-    let console = parse_connection_string(&connstr, &id, &target.id)?;
-    drop(connstr);
-
-    let ssh_bin = opts.ssh_bin.clone().unwrap_or_else(|| PathBuf::from("ssh"));
-    let args = ssh_args(&console, &ssh_bin.to_string_lossy(), key);
-    crate::progress::ready();
-    eprintln!("oci: serial console: press Enter for a prompt, disconnect with ~.");
-    run_ssh(&ssh_bin, &args)
 }
 
 /// Run ssh on our terminal until it ends. A signal for us is passed on to it
@@ -1722,6 +1772,61 @@ esac
             .expect("no create call");
         let (_, rest) = create.split_once(r#"{"console":""#).unwrap();
         rest.split_once('"').unwrap().0.to_string()
+    }
+
+    #[test]
+    fn serial_setup_reports_progress_before_handing_off_to_ssh() {
+        use std::cell::RefCell;
+
+        let fx = fixture(&good(), instances(), "exit 7");
+        fx.write("conflicts", "1");
+        fx.write("foreign", "1");
+        fx.write("others", "ocid1.instanceconsoleconnection.oc1..other\n");
+        let status = RefCell::new(Vec::new());
+        assert_eq!(
+            run_with_progress(
+                &fx.opts,
+                &|| Ok(()),
+                &|message| status.borrow_mut().push(message.to_owned()),
+                &|| assert!(fx.ssh_args().is_none()),
+            )
+            .unwrap(),
+            7,
+        );
+        let status = status.into_inner();
+        assert_eq!(status.first().unwrap(), "Resolving the OCI instance");
+        assert!(
+            status
+                .iter()
+                .any(|step| step == "Closing the previous console connection")
+        );
+        assert_eq!(
+            status.last().unwrap(),
+            "Waiting for the connection to become active"
+        );
+        assert!(fx.ssh_args().is_some());
+    }
+
+    #[test]
+    fn serial_setup_can_cancel_before_handing_off_to_ssh() {
+        use std::cell::Cell;
+
+        let fx = fixture(&good(), instances(), "exit 0");
+        let waiting = Cell::new(false);
+        let result = run_with_progress(
+            &fx.opts,
+            &|| {
+                if waiting.get() {
+                    bail!("cancelled by fixture");
+                }
+                Ok(())
+            },
+            &|message| waiting.set(message == "Waiting for the connection to become active"),
+            &|| panic!("cancelled setup handed off to SSH"),
+        );
+        assert_eq!(result.unwrap_err().to_string(), "cancelled by fixture");
+        assert!(fx.ssh_args().is_none());
+        assert_eq!(fx.deletes().len(), 1);
     }
 
     #[test]
@@ -2210,12 +2315,12 @@ esac
         let mut cmd = Command::new("sleep");
         cmd.arg("5");
         assert!(matches!(
-            capture(cmd, Duration::from_millis(100)),
+            capture(cmd, Duration::from_millis(100), &|| Ok(())),
             Err(RunError::Timeout)
         ));
         let mut cmd = Command::new("sh");
         cmd.args(["-c", "echo oops >&2; exit 3"]);
-        match capture(cmd, Duration::from_secs(5)) {
+        match capture(cmd, Duration::from_secs(5), &|| Ok(())) {
             Err(RunError::Failed { code, stderr }) => {
                 assert_eq!(code, Some(3));
                 assert_eq!(stderr, "oops\n");

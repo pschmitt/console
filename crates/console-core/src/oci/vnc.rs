@@ -875,7 +875,7 @@ pub fn open(opts: &VncOptions, cancel: &Cancel) -> Result<VncSession> {
 }
 
 struct Establish<'a> {
-    cli: &'a OciCli,
+    cli: &'a OciCli<'a>,
     target: &'a Target,
     key: &'a Path,
     opts: &'a VncOptions,
@@ -890,7 +890,7 @@ fn establish(
     interrupt: &dyn Fn() -> Result<()>,
 ) -> Result<(Tunnel, String)> {
     let id = owner
-        .wait_created_with(interrupt)
+        .wait_created_with(interrupt, None)
         .context("no console connection")?;
     interrupt()?;
     let connstr = ctx

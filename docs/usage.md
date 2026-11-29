@@ -75,17 +75,21 @@ Serial consoles, console logs and commands run in the current terminal.
 - **OCI**: an SSH session; `~.` disconnects. It cannot be opened read-only.
 - **Command**: runs with `sh -c` until it exits. It cannot be opened read-only because the command controls the terminal.
 
+From the picker, OCI serial setup shows progress and accepts `Ctrl+C` to cancel.
+Once the connection is ready, OpenSSH takes over the terminal.
+
 ## The graphical viewer
 
 | Key | |
 | --- | --- |
-| `Ctrl+]` | Leave the viewer (quit, or back to the picker) |
+| `Ctrl+]`, `Esc` twice | Leave the viewer (quit, or back to the picker) |
 | `Ctrl+T` | Toggle view-only (not for read-only consoles) |
 | `Ctrl+R`, `F5` | Reconnect |
 | `F6` | Switch to the console's next view |
 | `q`, `Esc` | Leave, while view-only |
 
-Every other key and the mouse go to the remote desktop. See
+A single `Esc` goes to the remote desktop after 350 ms, or immediately before the next key.
+The mouse and other guest keys go to the remote desktop. See
 [viewer.md](viewer.md) for the terminals it works in.
 
 ## The picker

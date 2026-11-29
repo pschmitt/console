@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Press Escape twice to leave a graphical console and return to the picker.
+- Show cancellable OCI serial setup progress inside the picker before handing off to SSH.
+
 - RDP prompts for a password when the entry has no configured password source.
 - Publish the initial RDP desktop size so the viewer can draw the first frame.
 - Ctrl+C cancels a graphical console while its first frame is pending.
