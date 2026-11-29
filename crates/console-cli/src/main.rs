@@ -1,6 +1,7 @@
 //! `console`: open a remote console by name, from a URI, or from a picker.
 
 mod adhoc;
+mod icons;
 mod run;
 mod tui;
 
@@ -143,7 +144,12 @@ fn view_parser() -> impl TypedValueParser<Value = ViewKind> {
 }
 
 fn kind_parser() -> impl TypedValueParser<Value = Kind> {
-    PossibleValuesParser::new(Kind::ALL.map(Kind::as_str)).try_map(|value| value.parse())
+    PossibleValuesParser::new(
+        Kind::ALL.map(|kind| {
+            PossibleValue::new(kind.as_str()).help(icons::label(kind, icons::enabled()))
+        }),
+    )
+    .try_map(|value| value.parse())
 }
 
 fn main() -> ExitCode {
@@ -287,7 +293,8 @@ fn complete_names(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
         .filter(|name| name.starts_with(prefix))
         .filter_map(|name| {
             config.console(name).ok().map(|console| {
-                CompletionCandidate::new(name).help(Some(console.kind.as_str().into()))
+                CompletionCandidate::new(name)
+                    .help(Some(icons::label(console.kind, icons::enabled()).into()))
             })
         })
         .collect()
@@ -364,7 +371,39 @@ fn completions(shell: Shell) -> Result<()> {
                 .strip_suffix(registration)
                 .or_else(|| script.strip_suffix(&format!("{registration}\n")))
                 .context("unexpected Zsh completion registration")?;
-            out.write_all(body.as_bytes())?;
+            // As in rworker, distinguish the display label from the text inserted.
+            let icon_chars = Kind::ALL.map(icons::glyph).join("");
+            let describe = "_describe -V 'values' other";
+            let (before, after) = body
+                .split_once(describe)
+                .context("unexpected Zsh completion renderer")?;
+            out.write_all(before.as_bytes())?;
+            writeln!(
+                out,
+                r#"{{
+            local -a matches labels plain
+            local value desc icon provider
+            for completion in "${{other[@]}}"; do
+                value="${{completion%%:*}}"
+                desc="${{completion#*:}}"
+                icon="${{desc%% *}}"
+                if [[ "$desc" != "$completion" && "$icon" == [{icon_chars}] ]]; then
+                    provider="${{desc#* }}"
+                    matches+=("$value")
+                    if [[ "$provider" == "$value" ]]; then
+                        labels+=("$icon $value")
+                    else
+                        labels+=("$icon $value -- $provider")
+                    fi
+                else
+                    plain+=("$completion")
+                fi
+            done
+            (( ${{#matches}} )) && compadd -d labels -a matches
+            (( ${{#plain}} )) && _describe -V 'values' plain
+        }}"#
+            )?;
+            out.write_all(after.as_bytes())?;
             writeln!(
                 out,
                 "if [[ ${{funcstack[1]}} == _console ]]; then\n    _clap_dynamic_completer_console\nelse\n    {registration}\nfi"
@@ -431,8 +470,10 @@ fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
         return Ok(0);
     }
     let width = rows.iter().map(|(n, _)| n.len()).max().unwrap_or(4).max(4);
+    let icons = icons::enabled();
+    let type_width = if icons { 11 } else { 9 };
     println!(
-        "{:width$}  {:9}  {:16}  DESCRIPTION",
+        "{:width$}  {:type_width$}  {:16}  DESCRIPTION",
         "NAME", "TYPE", "VIEWS"
     );
     let mut bad = 0;
@@ -449,14 +490,17 @@ fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
                     views.push_str(" (ro)");
                 }
                 println!(
-                    "{name:width$}  {:9}  {views:16}  {}",
-                    c.kind.as_str(),
+                    "{name:width$}  {:type_width$}  {views:16}  {}",
+                    icons::label(c.kind, icons),
                     c.description.as_deref().unwrap_or("")
                 );
             }
             Err(e) => {
                 bad += 1;
-                println!("{name:width$}  {:9}  {:16}  invalid: {e:#}", "?", "-");
+                println!(
+                    "{name:width$}  {:type_width$}  {:16}  invalid: {e:#}",
+                    "?", "-"
+                );
             }
         }
     }

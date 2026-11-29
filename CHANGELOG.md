@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Show Nerd Font provider icons in listings, the picker, and supported shell completion menus.
+- Select and open picker rows with the mouse, scroll the list, and click the search field.
+
 - RDP supports opt-in text clipboard sharing and remote desktop resizing.
 
 - Graphical views hide the top row by default. Set `tui.fullscreen` or pass `--fs` / `--no-fs`.

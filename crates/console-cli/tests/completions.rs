@@ -1,8 +1,14 @@
 use std::process::Command;
 
 fn complete(words: &[&str], index: usize) -> Vec<String> {
+    complete_in("bash", words, index)
+}
+
+fn complete_in(shell: &str, words: &[&str], index: usize) -> Vec<String> {
     let output = Command::new(env!("CARGO_BIN_EXE_console"))
-        .env("CONSOLE_COMPLETE", "bash")
+        .env("CONSOLE_COMPLETE", shell)
+        .env("CONSOLE_ICONS", "1")
+        .env_remove("NO_NERD_FONTS")
         .env("_CLAP_COMPLETE_INDEX", index.to_string())
         .env("_CLAP_IFS", "\n")
         .args(["--", "console"])
@@ -47,4 +53,10 @@ fn named_consoles_limit_views_and_provider_settings() {
         complete(&["--type", "oci", "--option", "cl"], 4),
         ["cli_rc_file=", "close_others="]
     );
+}
+
+#[test]
+fn zsh_provider_completion_keeps_the_insertion_value_plain() {
+    let candidates = complete_in("zsh", &["--type", "open"], 2);
+    assert_eq!(candidates, ["openstack:\u{e856} openstack"]);
 }

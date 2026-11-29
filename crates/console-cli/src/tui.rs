@@ -2,7 +2,7 @@
 //! graphical viewer.
 
 use std::io::{self, Write};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 
@@ -12,10 +12,10 @@ use console_core::viewer::{KeyHints, PaneOptions, Viewer};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEventKind, KeyModifiers,
+    Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap};
@@ -218,6 +218,10 @@ struct Picker {
     status: String,
     help: bool,
     read_only: bool,
+    icons: bool,
+    search_area: Rect,
+    list_area: Rect,
+    last_click: Option<(usize, Instant)>,
 }
 
 impl Picker {
@@ -246,6 +250,10 @@ impl Picker {
             status,
             help: false,
             read_only,
+            icons: crate::icons::enabled(),
+            search_area: Rect::default(),
+            list_area: Rect::default(),
+            last_click: None,
         }
     }
 
@@ -286,6 +294,52 @@ impl Picker {
             .select(Some((cur + by).clamp(0, n as isize - 1) as usize));
     }
 
+    /// A double click activates a row. All other mouse gestures stay in the picker.
+    fn mouse(&mut self, event: MouseEvent) -> bool {
+        let point = Position::new(event.column, event.row);
+        if self.help {
+            if event.kind == MouseEventKind::Down(MouseButton::Left) {
+                self.help = false;
+            }
+            return false;
+        }
+        if self.search_area.contains(point) && event.kind == MouseEventKind::Down(MouseButton::Left)
+        {
+            self.last_click = None;
+            self.filtering = true;
+            self.status.clear();
+            return false;
+        }
+        if !self.list_area.contains(point) {
+            self.last_click = None;
+            return false;
+        }
+        match event.kind {
+            MouseEventKind::ScrollUp => self.step(-1),
+            MouseEventKind::ScrollDown => self.step(1),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let row = self.state.offset() + usize::from(point.y - self.list_area.y);
+                let Some(index) = self.visible().get(row).copied() else {
+                    self.last_click = None;
+                    return false;
+                };
+                self.filtering = false;
+                self.state.select(Some(row));
+                let now = Instant::now();
+                if self.last_click.take().is_some_and(|(previous, time)| {
+                    previous == index && now.duration_since(time) < Duration::from_millis(400)
+                }) {
+                    return true;
+                }
+                self.last_click = Some((index, now));
+                return false;
+            }
+            _ => return false,
+        }
+        self.last_click = None;
+        false
+    }
+
     fn draw(&mut self, f: &mut ratatui::Frame, keys: &Keys) {
         let area = f.area();
         let [header_area, body, status] = Layout::vertical([
@@ -295,6 +349,7 @@ impl Picker {
         ])
         .areas(area);
         let visible = self.visible();
+        self.list_area = Rect::default();
         let search = if self.filter.is_empty() && !self.filtering {
             "Search by name, provider, or description".into()
         } else {
@@ -316,6 +371,7 @@ impl Picker {
                     Span::raw("")
                 },
             ]));
+        self.search_area = header.inner(header_area);
         f.render_widget(
             Paragraph::new(search)
                 .block(header)
@@ -358,10 +414,19 @@ impl Picker {
                     let row = &self.rows[i];
                     let badge = match &row.console {
                         Ok(c) => Span::styled(
-                            format!("{:<10}", c.kind.as_str()),
+                            format!(
+                                "{:<width$}",
+                                crate::icons::label(c.kind, self.icons),
+                                width = if self.icons { 12 } else { 10 }
+                            ),
                             provider_style(c.kind.as_str()),
                         ),
-                        Err(_) => Span::raw("invalid   ").red(),
+                        Err(_) => Span::raw(if self.icons {
+                            "invalid     "
+                        } else {
+                            "invalid   "
+                        })
+                        .red(),
                     };
                     ListItem::new(Line::from(vec![badge, Span::raw(row.name.as_str()).bold()]))
                 })
@@ -379,8 +444,10 @@ impl Picker {
                     list_area,
                 );
             } else {
+                let border = panel(" Consoles ", Color::Cyan);
+                self.list_area = border.inner(list_area);
                 let list = List::new(items)
-                    .block(panel(" Consoles ", Color::Cyan))
+                    .block(border)
                     .highlight_symbol("▌ ")
                     .highlight_style(Style::new().bg(Color::Rgb(31, 48, 65)).fg(Color::White));
                 f.render_stateful_widget(list, list_area, &mut self.state);
@@ -485,74 +552,75 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let mut screen = Screen::enter();
     'picker: loop {
         screen.terminal().draw(|f| picker.draw(f, &keys))?;
-        let Event::Key(k) = event::read()? else {
-            continue;
-        };
-        if k.kind != KeyEventKind::Press {
-            continue;
-        }
-        if keys.is(Action::Quit, k)
-            || (k.code == KeyCode::Char('c') && k.modifiers == KeyModifiers::CONTROL)
-        {
-            break;
-        }
-        if picker.help {
-            picker.help = false;
-            continue;
-        }
-        if picker.filtering {
-            match k.code {
-                KeyCode::Enter => picker.filtering = false,
-                KeyCode::Esc => {
-                    picker.filtering = false;
-                    picker.filter.clear();
-                }
-                KeyCode::Backspace => {
-                    picker.filter.pop();
-                }
-                KeyCode::Char(c)
-                    if !k
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+        let want = match event::read()? {
+            Event::Mouse(mouse) if picker.mouse(mouse) => None,
+            Event::Key(k) if k.kind == KeyEventKind::Press => {
+                picker.last_click = None;
+                if keys.is(Action::Quit, k)
+                    || (k.code == KeyCode::Char('c') && k.modifiers == KeyModifiers::CONTROL)
                 {
-                    picker.filter.push(c);
+                    break;
                 }
-                _ => {}
+                if picker.help {
+                    picker.help = false;
+                    continue;
+                }
+                if picker.filtering {
+                    match k.code {
+                        KeyCode::Enter => picker.filtering = false,
+                        KeyCode::Esc => {
+                            picker.filtering = false;
+                            picker.filter.clear();
+                        }
+                        KeyCode::Backspace => {
+                            picker.filter.pop();
+                        }
+                        KeyCode::Char(c)
+                            if !k
+                                .modifiers
+                                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                        {
+                            picker.filter.push(c);
+                        }
+                        _ => {}
+                    }
+                    picker
+                        .state
+                        .select((!picker.visible().is_empty()).then_some(0));
+                    continue;
+                }
+                if keys.is(Action::Back, k) {
+                    break;
+                } else if keys.is(Action::Down, k) {
+                    picker.step(1);
+                    continue;
+                } else if keys.is(Action::Up, k) {
+                    picker.step(-1);
+                    continue;
+                } else if keys.is(Action::First, k) {
+                    picker.step(isize::MIN / 2);
+                    continue;
+                } else if keys.is(Action::Last, k) {
+                    picker.step(isize::MAX / 2);
+                    continue;
+                } else if keys.is(Action::Filter, k) {
+                    picker.filtering = true;
+                    picker.status.clear();
+                    continue;
+                } else if keys.is(Action::Help, k) {
+                    picker.help = true;
+                    continue;
+                } else if keys.is(Action::Open, k) {
+                    None
+                } else if keys.is(Action::Graphical, k) {
+                    Some(true)
+                } else if keys.is(Action::Text, k) {
+                    Some(false)
+                } else {
+                    continue;
+                }
             }
-            picker
-                .state
-                .select((!picker.visible().is_empty()).then_some(0));
-            continue;
-        }
-        let want = if keys.is(Action::Back, k) {
-            break;
-        } else if keys.is(Action::Down, k) {
-            picker.step(1);
-            continue;
-        } else if keys.is(Action::Up, k) {
-            picker.step(-1);
-            continue;
-        } else if keys.is(Action::First, k) {
-            picker.step(isize::MIN / 2);
-            continue;
-        } else if keys.is(Action::Last, k) {
-            picker.step(isize::MAX / 2);
-            continue;
-        } else if keys.is(Action::Filter, k) {
-            picker.filtering = true;
-            picker.status.clear();
-            continue;
-        } else if keys.is(Action::Help, k) {
-            picker.help = true;
-            continue;
-        } else if keys.is(Action::Open, k) {
-            None
-        } else if keys.is(Action::Graphical, k) {
-            Some(true)
-        } else if keys.is(Action::Text, k) {
-            Some(false)
-        } else {
-            continue;
+            _ => continue,
         };
         let Some(i) = picker.selected() else { continue };
         let mut console = match &picker.rows[i].console {
@@ -725,6 +793,28 @@ host = "10.9.9.9"
                 assert!(rendered.contains("the lab desktop"), "{rendered}");
             }
         }
+    }
+
+    #[test]
+    fn picker_mouse_uses_the_visible_row_offset() {
+        let mut picker = Picker::new(&config(), false);
+        picker.list_area = Rect::new(4, 4, 20, 1);
+        *picker.state.offset_mut() = 1;
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: 4,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(!picker.mouse(click));
+        assert_eq!(picker.selected(), Some(1));
+        assert!(picker.mouse(click));
+        let scroll = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            ..click
+        };
+        assert!(!picker.mouse(scroll));
+        assert_eq!(picker.selected(), Some(2));
     }
 
     #[test]

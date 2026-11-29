@@ -104,6 +104,9 @@ that do not check out marked as invalid.
 | `Ctrl+Alt+Q` | Exit directly from the picker or graphical viewer |
 | `?` | Show the current key bindings |
 
+Click a row to select it, double-click to open its default view, or scroll
+with the wheel. Click the search field to start filtering.
+
 A text console takes over the terminal and the picker comes back when it
 ends. `console tui --read-only` opens every console read-only.
 
@@ -113,6 +116,11 @@ ends. `console tui --read-only` opens every console read-only.
 when one of them is invalid. `--names` prints the names only, `--json` one
 JSON object per console (`name`, `type`, `views`, `read_only`,
 `description`, or `error`).
+
+Provider icons appear in the list, picker, and completion menus that
+support display labels. Set `CONSOLE_ICONS=0` or `NO_NERD_FONTS=1` for
+plain labels. `ls --names`, `ls --json`, and inserted completion values
+use plain names.
 
 ## Environment
 
