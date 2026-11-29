@@ -13,7 +13,10 @@
 /// Set to `kitty` to treat the terminal as Kitty-graphics capable whatever it
 /// says (for a terminal that cannot be recognised), or to `off` to never draw
 /// pictures. Inside tmux, `allow-passthrough` is still required.
-pub const OVERRIDE_ENV: &str = "LUKS_SSH_UNLOCK_GRAPHICS";
+pub const OVERRIDE_ENV: &str = "CONSOLE_GRAPHICS";
+
+/// The name luks-ssh-unlock used for [`OVERRIDE_ENV`]; still honoured.
+pub const LEGACY_OVERRIDE_ENV: &str = "LUKS_SSH_UNLOCK_GRAPHICS";
 
 /// The longest terminal name or version string that is looked at.
 pub const MAX_NAME: usize = 128;
@@ -37,7 +40,10 @@ pub fn parse_override(value: Option<&str>) -> Override {
 }
 
 pub fn override_from_env() -> Override {
-    parse_override(std::env::var(OVERRIDE_ENV).ok().as_deref())
+    let value = std::env::var(OVERRIDE_ENV)
+        .or_else(|_| std::env::var(LEGACY_OVERRIDE_ENV))
+        .ok();
+    parse_override(value.as_deref())
 }
 
 /// A terminal name (`TERM`, or the name tmux has for a client) that belongs to

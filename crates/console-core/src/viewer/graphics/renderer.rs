@@ -69,7 +69,7 @@ pub enum Transport {
 /// terminal of the attached client does (its name, its `XTVERSION` answer, its
 /// process environment), and `allow-passthrough` (`on` or `all`) must be set
 /// for the pane; discovery is asynchronous there and an initial call may
-/// return `None` (see [`unsupported_reason`]). `LUKS_SSH_UNLOCK_GRAPHICS`
+/// return `None` (see [`unsupported_reason`]). `CONSOLE_GRAPHICS`
 /// (`kitty` or `off`) overrides the recognition of the terminal.
 pub fn detect() -> Option<Transport> {
     let forced = match terminal::override_from_env() {

@@ -176,7 +176,7 @@ where
     ///
     /// `S` should implement async I/O methods
     ///
-    /// ```no_run
+    /// ```ignore
     /// use vnc::{PixelFormat, VncConnector, VncError};
     /// use tokio::{self, net::TcpStream};
     ///

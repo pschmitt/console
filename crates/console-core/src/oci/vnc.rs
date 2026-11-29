@@ -26,7 +26,7 @@
 //! * `ssh` output is never shown, only a category of it ([`Diagnosis`]).
 //! * Nothing is left behind: the tunnel dies with us (`PDEATHSIG`) and on
 //!   [`VncSession::close`] or drop, the socket directory is removed with it
-//!   (a crash leaves an empty-ish `lsu-vnc-*` directory behind) and the
+//!   (a crash leaves an empty-ish `console-vnc-*` directory behind) and the
 //!   connection is deleted by the helper in every case.
 //!
 //! The caller owns the policy (when to open, retries, what to show). `open`
@@ -59,7 +59,7 @@ use super::{
     Console, OciCli, Options, SSH_GRACE, Supervisor, Target, bad_string, is_ocid_text,
     parse_proxy_command, resolve_identity, sanitize, split_words,
 };
-use crate::process::shell_quote;
+use crate::util::shell_quote;
 
 /// The VNC port of an instance, as the service forwards it.
 const VNC_PORT: u16 = 5900;
@@ -483,7 +483,7 @@ fn private_socket_dir(base: Option<&Path>) -> Result<(tempfile::TempDir, PathBuf
     };
     let base = std::path::absolute(&base).context("cannot resolve the runtime directory")?;
     let dir = tempfile::Builder::new()
-        .prefix("lsu-vnc-")
+        .prefix("console-vnc-")
         .tempdir_in(&base)
         .context("cannot create the private directory of the console tunnel")?;
     // Spelled out, not left to the umask or to a default ACL of the parent
@@ -639,7 +639,7 @@ fn start_tunnel(
         let (bin, stop, shared) = (bin.to_path_buf(), stop.clone(), shared.clone());
         let socket = socket.clone();
         thread::Builder::new()
-            .name("lsu-oci-vnc-ssh".into())
+            .name("console-oci-vnc-ssh".into())
             .spawn(move || {
                 tunnel_thread(&bin, &args, &socket, &stop, &shared, &ready_tx);
                 shared.exited.store(true, Ordering::SeqCst);
@@ -1014,7 +1014,7 @@ impl Drop for VncSession {
         // then the connection is deleted (by the helper, whatever happens to
         // this thread: it only ends the wait).
         let _ = thread::Builder::new()
-            .name("lsu-oci-vnc-close".into())
+            .name("console-oci-vnc-close".into())
             .spawn(move || {
                 drop(tunnel);
                 if let Some(mut owner) = owner {

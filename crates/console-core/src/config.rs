@@ -1,0 +1,822 @@
+//! The console configuration: named consoles and how to reach them.
+//!
+//! ```toml
+//! [defaults]
+//! keymap = "de"
+//!
+//! [consoles.web-1]
+//! type = "openstack"
+//! cloud = "prod"
+//!
+//! [consoles.db-1]
+//! type = "oci"
+//! profile = "prod"
+//! views = ["vnc", "serial"]
+//!
+//! [consoles.lab]
+//! type = "vnc"
+//! host = "127.0.0.1"
+//! port = 5901
+//! password_command = "rbw get lab-vnc"
+//! ```
+//!
+//! Every entry has a `type`; the other settings depend on it. `[defaults]`
+//! takes the same settings (except `type`) and applies to every entry that
+//! does not set them itself. Passwords come from a file or a command, never
+//! from the configuration itself. A file ending in `.json` is read as JSON
+//! with the same structure.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+use crate::endpoint::{
+    self, DirectVnc, OciConsole, OciSettings, OpenStackConsole, Secret, VncEndpoint, VncSource,
+};
+use crate::serial::LogMode;
+
+/// Names the configuration file explicitly.
+pub const CONFIG_ENV: &str = "CONSOLE_CONFIG";
+
+/// The system-wide configuration, read before the user's.
+pub const SYSTEM_CONFIG: &str = "/etc/console/config.toml";
+
+/// A configuration file is small; refuse anything larger.
+const MAX_CONFIG: u64 = 4 << 20;
+
+/// The kinds of console.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// A host and port that speak RFB.
+    Vnc,
+    /// An OpenStack server: its serial console, console log or noVNC console.
+    Openstack,
+    /// An OCI instance: its serial console or its graphical console.
+    Oci,
+    /// Any command that runs on the terminal (`ipmitool sol activate`, `virsh
+    /// console`, `picocom`).
+    Command,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vnc => "vnc",
+            Self::Openstack => "openstack",
+            Self::Oci => "oci",
+            Self::Command => "command",
+        }
+    }
+
+    fn default_views(self) -> &'static [ViewKind] {
+        match self {
+            Self::Vnc => &[ViewKind::Vnc],
+            Self::Openstack => &[ViewKind::Auto, ViewKind::Vnc],
+            Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
+            Self::Command => &[ViewKind::Serial],
+        }
+    }
+
+    fn views(self) -> &'static [ViewKind] {
+        match self {
+            Self::Vnc => &[ViewKind::Vnc],
+            Self::Openstack => &[
+                ViewKind::Auto,
+                ViewKind::Serial,
+                ViewKind::Log,
+                ViewKind::Vnc,
+            ],
+            Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
+            Self::Command => &[ViewKind::Serial],
+        }
+    }
+}
+
+impl std::str::FromStr for Kind {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "vnc" => Self::Vnc,
+            "openstack" => Self::Openstack,
+            "oci" => Self::Oci,
+            "command" => Self::Command,
+            _ => bail!("unknown console type \"{s}\": use vnc, openstack, oci or command"),
+        })
+    }
+}
+
+/// What a view of a console shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewKind {
+    /// The graphical console.
+    Vnc,
+    /// The serial console (for a command: its terminal).
+    Serial,
+    /// OpenStack's console log, polled.
+    Log,
+    /// OpenStack's serial console, else its console log.
+    Auto,
+}
+
+impl ViewKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Vnc => "vnc",
+            Self::Serial => "serial",
+            Self::Log => "log",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// Shows pictures, not text.
+    pub fn graphical(self) -> bool {
+        self == Self::Vnc
+    }
+}
+
+impl std::str::FromStr for ViewKind {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Ok(match s {
+            "vnc" | "graphical" => Self::Vnc,
+            "serial" => Self::Serial,
+            "log" => Self::Log,
+            "auto" => Self::Auto,
+            _ => bail!("unknown view \"{s}\": use vnc, serial, log or auto"),
+        })
+    }
+}
+
+/// One entry of the configuration, as written. Settings that do not apply
+/// to the entry's type are refused when it is resolved.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entry {
+    #[serde(rename = "type")]
+    pub kind: Option<Kind>,
+    /// Shown in listings.
+    pub description: Option<String>,
+    /// The views offered, the first one by default.
+    pub views: Option<Vec<ViewKind>>,
+    /// Never send keyboard or mouse input.
+    pub read_only: Option<bool>,
+
+    // Direct VNC.
+    pub host: Option<String>,
+    pub port: Option<u32>,
+    /// Accept a host that is not on loopback (RFB is not encrypted).
+    pub allow_remote: Option<bool>,
+
+    // Credentials.
+    pub username: Option<String>,
+    pub password_file: Option<String>,
+    pub password_command: Option<String>,
+
+    // The graphical viewer.
+    pub view_only: Option<bool>,
+    pub quality: Option<u8>,
+    pub compression: Option<u8>,
+    pub resize_remote: Option<bool>,
+    pub keymap: Option<String>,
+
+    // OpenStack.
+    pub server: Option<String>,
+    pub cloud: Option<String>,
+    pub clouds_file: Option<String>,
+    pub ca_file: Option<String>,
+    pub allow_insecure: Option<bool>,
+    pub openstack_bin: Option<String>,
+
+    // OCI.
+    pub instance: Option<String>,
+    pub identity: Option<String>,
+    pub config_file: Option<String>,
+    pub cli_rc_file: Option<String>,
+    pub profile: Option<String>,
+    pub compartment_id: Option<String>,
+    pub keep: Option<bool>,
+    pub close_others: Option<bool>,
+
+    // Command.
+    pub command: Option<String>,
+}
+
+/// Every setting, with the types that take it (`None`: all of them).
+macro_rules! entry_fields {
+    ($m:ident) => {
+        $m! {
+            description: None,
+            views: None,
+            read_only: None,
+            host: Some(&[Kind::Vnc]),
+            port: Some(&[Kind::Vnc]),
+            allow_remote: Some(&[Kind::Vnc]),
+            username: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            password_file: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            password_command: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            view_only: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            quality: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            compression: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            resize_remote: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            keymap: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
+            server: Some(&[Kind::Openstack]),
+            cloud: Some(&[Kind::Openstack]),
+            clouds_file: Some(&[Kind::Openstack]),
+            ca_file: Some(&[Kind::Openstack]),
+            allow_insecure: Some(&[Kind::Openstack]),
+            openstack_bin: Some(&[Kind::Openstack]),
+            instance: Some(&[Kind::Oci]),
+            identity: Some(&[Kind::Oci]),
+            config_file: Some(&[Kind::Oci]),
+            cli_rc_file: Some(&[Kind::Oci]),
+            profile: Some(&[Kind::Oci]),
+            compartment_id: Some(&[Kind::Oci]),
+            keep: Some(&[Kind::Oci]),
+            close_others: Some(&[Kind::Oci]),
+            command: Some(&[Kind::Command]),
+        }
+    };
+}
+
+impl Entry {
+    /// Fill what this entry leaves unset from DEFAULTS.
+    pub fn with_defaults(mut self, defaults: &Entry) -> Self {
+        macro_rules! fill {
+            ($($field:ident: $kinds:expr,)*) => {
+                $(
+                    if self.$field.is_none() {
+                        self.$field.clone_from(&defaults.$field);
+                    }
+                )*
+            };
+        }
+        if self.kind.is_none() {
+            self.kind = defaults.kind;
+        }
+        entry_fields!(fill);
+        self
+    }
+
+    /// Settings that do not apply to KIND. Defaults are not checked this way:
+    /// they apply to whatever takes them.
+    fn foreign_fields(&self, kind: Kind) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        macro_rules! check {
+            ($($field:ident: $kinds:expr,)*) => {
+                $(
+                    let kinds: Option<&[Kind]> = $kinds;
+                    if self.$field.is_some() && kinds.is_some_and(|k| !k.contains(&kind)) {
+                        out.push(stringify!($field));
+                    }
+                )*
+            };
+        }
+        entry_fields!(check);
+        out
+    }
+
+    /// Drop the settings that do not apply to KIND (for defaults).
+    fn only_for(mut self, kind: Kind) -> Self {
+        macro_rules! clear {
+            ($($field:ident: $kinds:expr,)*) => {
+                $(
+                    let kinds: Option<&[Kind]> = $kinds;
+                    if kinds.is_some_and(|k| !k.contains(&kind)) {
+                        self.$field = None;
+                    }
+                )*
+            };
+        }
+        entry_fields!(clear);
+        self
+    }
+
+    /// Check the entry and turn it into the console it describes. NAME
+    /// stands in for the server or instance when the entry does not name it.
+    pub fn resolve(&self, name: &str, defaults: &Entry) -> Result<Console> {
+        let kind = self
+            .kind
+            .context("\"type\" is missing (vnc, openstack, oci or command)")?;
+        let foreign = self.foreign_fields(kind);
+        if !foreign.is_empty() {
+            bail!(
+                "{} not valid for a console of type {}",
+                foreign.join(", "),
+                kind.as_str()
+            );
+        }
+        let e = self.clone().with_defaults(&defaults.clone().only_for(kind));
+        let read_only = e.read_only.unwrap_or(false);
+        let views = match &e.views {
+            Some(v) if v.is_empty() => bail!("views must not be empty"),
+            Some(v) => v.clone(),
+            None => kind.default_views().to_vec(),
+        };
+        if let Some(bad) = views.iter().find(|v| !kind.views().contains(v)) {
+            bail!(
+                "a console of type {} has no {} view",
+                kind.as_str(),
+                bad.as_str()
+            );
+        }
+        let mut out = Vec::new();
+        for view in views {
+            let target = match (kind, view) {
+                (Kind::Vnc, _) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
+                (_, ViewKind::Vnc) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
+                (Kind::Openstack, mode) => Target::OpenstackSerial {
+                    console: e.openstack(name)?,
+                    mode: match mode {
+                        ViewKind::Serial => LogMode::Serial,
+                        ViewKind::Log => LogMode::Log,
+                        _ => LogMode::Auto,
+                    },
+                },
+                (Kind::Oci, _) => Target::OciSerial(e.oci(name)?.options().oci),
+                (Kind::Command, _) => {
+                    let command = e.command.clone().context("command is missing")?;
+                    if command.trim().is_empty() {
+                        bail!("command must not be empty");
+                    }
+                    Target::Command(command)
+                }
+            };
+            out.push(View { kind: view, target });
+        }
+        Ok(Console {
+            name: name.to_string(),
+            kind,
+            description: e.description.clone(),
+            read_only,
+            views: out,
+        })
+    }
+
+    fn secret(&self) -> Result<Option<Secret>> {
+        match (&self.password_file, &self.password_command) {
+            (Some(_), Some(_)) => bail!("set password_file or password_command, not both"),
+            (Some(f), None) => Ok(Some(Secret::File(endpoint::check_password_file(f)?))),
+            (None, Some(c)) if c.trim().is_empty() => bail!("password_command must not be empty"),
+            (None, Some(c)) => Ok(Some(Secret::Command(c.clone()))),
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn openstack(&self, name: &str) -> Result<OpenStackConsole> {
+        OpenStackConsole::from_parameters(
+            self.server.clone().unwrap_or_else(|| name.to_string()),
+            self.cloud.clone(),
+            self.clouds_file.as_deref().map(expand),
+            self.ca_file.as_deref().map(expand),
+            self.allow_insecure.unwrap_or(false),
+            self.openstack_bin.clone(),
+        )
+    }
+
+    fn oci(&self, name: &str) -> Result<OciConsole> {
+        OciConsole::from_parameters(OciSettings {
+            instance: self.instance.clone().unwrap_or_else(|| name.to_string()),
+            identity: self.identity.clone(),
+            config_file: self.config_file.as_deref().map(expand),
+            cli_rc_file: self.cli_rc_file.as_deref().map(expand),
+            profile: self.profile.clone(),
+            compartment_id: self.compartment_id.clone(),
+            keep: self.keep.unwrap_or(false),
+            keep_others: self.close_others == Some(false),
+        })
+    }
+
+    fn vnc_endpoint(&self, kind: Kind, name: &str, read_only: bool) -> Result<VncEndpoint> {
+        endpoint::check_vnc_numbers(self.quality, self.compression)?;
+        let source = match kind {
+            Kind::Vnc => {
+                let host = self
+                    .host
+                    .clone()
+                    .unwrap_or_else(|| std::net::Ipv4Addr::LOCALHOST.to_string());
+                if !endpoint::valid_host(&host) {
+                    bail!("host must be a host name or an IP address, not a URL");
+                }
+                let port = match self.port {
+                    None => endpoint::VNC_PORT,
+                    Some(n) => u16::try_from(n)
+                        .ok()
+                        .filter(|n| *n != 0)
+                        .context("port must be between 1 and 65535")?,
+                };
+                let direct = DirectVnc {
+                    host,
+                    port,
+                    allow_remote: self.allow_remote.unwrap_or(false),
+                };
+                if !direct.is_local() && !direct.allow_remote {
+                    bail!(
+                        "VNC is not encrypted: the host must be a loopback address (reach a remote desktop through an SSH tunnel), or set allow_remote to accept an unencrypted connection"
+                    );
+                }
+                VncSource::Direct(direct)
+            }
+            Kind::Openstack => VncSource::OpenStack(self.openstack(name)?),
+            Kind::Oci => VncSource::Oci(self.oci(name)?),
+            Kind::Command => bail!("a command console has no graphical view"),
+        };
+        Ok(VncEndpoint {
+            source,
+            password: self.secret()?,
+            username: self.username.clone(),
+            view_only: self.view_only.unwrap_or(false) || read_only,
+            read_only,
+            quality: self.quality,
+            compression: self.compression,
+            resize_remote: self.resize_remote.unwrap_or(false),
+            keymap: endpoint::check_keymap(self.keymap.as_deref())?,
+        })
+    }
+}
+
+/// A path setting with `~/` expanded (the checks want absolute paths).
+fn expand(path: &str) -> String {
+    endpoint::expand_tilde(path).to_string_lossy().into_owned()
+}
+
+/// What a view connects to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// A graphical console, shown by the built-in viewer.
+    Vnc(VncEndpoint),
+    /// The serial console or console log of an OpenStack server.
+    OpenstackSerial {
+        console: OpenStackConsole,
+        mode: LogMode,
+    },
+    /// The serial console of an OCI instance (over SSH).
+    OciSerial(crate::oci::Options),
+    /// A command that runs on the terminal (`sh -c`).
+    Command(String),
+}
+
+impl Target {
+    pub fn graphical(&self) -> bool {
+        matches!(self, Self::Vnc(_))
+    }
+}
+
+/// One way of looking at a console.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct View {
+    pub kind: ViewKind,
+    pub target: Target,
+}
+
+/// A resolved, checked console.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Console {
+    pub name: String,
+    pub kind: Kind,
+    pub description: Option<String>,
+    pub read_only: bool,
+    /// At least one; the first is the default.
+    pub views: Vec<View>,
+}
+
+impl Console {
+    /// The view of KIND, or the default one.
+    pub fn view(&self, kind: Option<ViewKind>) -> Result<&View> {
+        match kind {
+            None => Ok(&self.views[0]),
+            Some(k) => self.views.iter().find(|v| v.kind == k).with_context(|| {
+                let have: Vec<_> = self.views.iter().map(|v| v.kind.as_str()).collect();
+                format!(
+                    "{} has no {} view (it has: {})",
+                    self.name,
+                    k.as_str(),
+                    have.join(", ")
+                )
+            }),
+        }
+    }
+}
+
+/// The configuration file, as written.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    #[serde(default)]
+    pub defaults: Entry,
+    #[serde(default)]
+    pub consoles: BTreeMap<String, Entry>,
+}
+
+impl Config {
+    /// Parse a configuration; JSON when PATH ends in `.json`, TOML otherwise.
+    pub fn parse(text: &str, path: &Path) -> Result<Self> {
+        let config: Self = if path.extension().is_some_and(|e| e == "json") {
+            serde_json::from_str(text).with_context(|| format!("invalid {}", path.display()))?
+        } else {
+            toml::from_str(text).with_context(|| format!("invalid {}", path.display()))?
+        };
+        if config.defaults.kind.is_some() {
+            bail!("{}: [defaults] cannot set a type", path.display());
+        }
+        for name in config.consoles.keys() {
+            check_name(name).with_context(|| format!("in {}", path.display()))?;
+        }
+        Ok(config)
+    }
+
+    /// Read PATH. A file that is not there is an empty configuration only
+    /// when MISSING_OK.
+    pub fn read(path: &Path, missing_ok: bool) -> Result<Self> {
+        use std::io::Read;
+        let file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if missing_ok && e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        let mut text = String::new();
+        file.take(MAX_CONFIG + 1)
+            .read_to_string(&mut text)
+            .with_context(|| format!("cannot read {}", path.display()))?;
+        if text.len() as u64 > MAX_CONFIG {
+            bail!("{} is too large", path.display());
+        }
+        Self::parse(&text, path)
+    }
+
+    /// Entries and defaults of OTHER win over this one's.
+    pub fn merge(mut self, other: Self) -> Self {
+        self.defaults = other.defaults.with_defaults(&self.defaults);
+        self.consoles.extend(other.consoles);
+        self
+    }
+
+    /// The user's configuration file: `$XDG_CONFIG_HOME/console/config.toml`.
+    pub fn user_path() -> Option<PathBuf> {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| PathBuf::from(h).join(".config"))
+            })?;
+        Some(base.join("console").join("config.toml"))
+    }
+
+    /// The configuration in effect: EXPLICIT (or `$CONSOLE_CONFIG`) alone
+    /// when given, else the system's and then the user's, merged.
+    pub fn load(explicit: Option<&Path>) -> Result<Self> {
+        if let Some(path) = explicit {
+            return Self::read(path, false);
+        }
+        if let Some(path) = std::env::var_os(CONFIG_ENV).filter(|v| !v.is_empty()) {
+            return Self::read(Path::new(&path), false);
+        }
+        let mut config = Self::read(Path::new(SYSTEM_CONFIG), true)?;
+        if let Some(user) = Self::user_path() {
+            config = config.merge(Self::read(&user, true)?);
+        }
+        Ok(config)
+    }
+
+    /// The console called NAME.
+    pub fn console(&self, name: &str) -> Result<Console> {
+        let entry = self
+            .consoles
+            .get(name)
+            .with_context(|| format!("no console called \"{name}\" in the configuration"))?;
+        entry
+            .resolve(name, &self.defaults)
+            .with_context(|| format!("console \"{name}\""))
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.consoles.keys().map(String::as_str)
+    }
+}
+
+/// A console name is used on command lines and in listings: a word.
+fn check_name(name: &str) -> Result<()> {
+    let ok = !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-@+".contains(c));
+    if !ok {
+        bail!("invalid console name \"{name}\": use letters, digits and . _ - @ +");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(toml: &str) -> Config {
+        Config::parse(toml, Path::new("config.toml")).unwrap()
+    }
+
+    fn resolve(toml: &str, name: &str) -> Result<Console> {
+        config(toml).console(name)
+    }
+
+    fn vnc(c: &Console) -> &VncEndpoint {
+        match &c.views[0].target {
+            Target::Vnc(e) => e,
+            other => panic!("not a graphical view: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_direct_vnc_console_defaults_to_loopback_and_the_standard_port() {
+        let c = resolve("[consoles.lab]\ntype = \"vnc\"\n", "lab").unwrap();
+        let e = vnc(&c);
+        let VncSource::Direct(d) = &e.source else {
+            panic!()
+        };
+        assert_eq!((d.host.as_str(), d.port), ("127.0.0.1", 5900));
+        assert!(!e.view_only && !e.read_only && e.password.is_none());
+        assert_eq!(c.views.len(), 1);
+    }
+
+    #[test]
+    fn remote_vnc_hosts_must_be_asked_for() {
+        let err = resolve(
+            "[consoles.lab]\ntype = \"vnc\"\nhost = \"10.0.0.5\"\n",
+            "lab",
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("not encrypted"));
+        let c = resolve(
+            "[consoles.lab]\ntype = \"vnc\"\nhost = \"10.0.0.5\"\nallow_remote = true\n",
+            "lab",
+        )
+        .unwrap();
+        assert!(vnc(&c).unencrypted_remote());
+        for host in ["vnc://127.0.0.1", "user@127.0.0.1", "127.0.0.1:5900", ""] {
+            let toml =
+                format!("[consoles.lab]\ntype = \"vnc\"\nhost = \"{host}\"\nallow_remote = true\n");
+            assert!(resolve(&toml, "lab").is_err(), "{host}");
+        }
+    }
+
+    #[test]
+    fn settings_of_another_type_are_refused() {
+        let err = resolve("[consoles.lab]\ntype = \"vnc\"\ncloud = \"prod\"\n", "lab").unwrap_err();
+        assert!(format!("{err:#}").contains("cloud"), "{err:#}");
+        let err = Config::parse(
+            "[consoles.lab]\ntype = \"vnc\"\ntypo = 1\n",
+            Path::new("c.toml"),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("typo"), "{err:#}");
+        assert!(Config::parse("[consoles.lab]\npassword = \"x\"\n", Path::new("c.toml")).is_err());
+    }
+
+    #[test]
+    fn openstack_and_oci_name_the_server_after_the_entry() {
+        let c = resolve(
+            "[consoles.web-1]\ntype = \"openstack\"\ncloud = \"prod\"\n",
+            "web-1",
+        )
+        .unwrap();
+        assert_eq!(
+            c.views.iter().map(|v| v.kind).collect::<Vec<_>>(),
+            [ViewKind::Auto, ViewKind::Vnc]
+        );
+        let Target::OpenstackSerial { console, mode } = &c.views[0].target else {
+            panic!()
+        };
+        assert_eq!(console.server, "web-1");
+        assert_eq!(console.cloud.as_deref(), Some("prod"));
+        assert_eq!(*mode, LogMode::Auto);
+        let c = resolve(
+            "[consoles.db]\ntype = \"oci\"\ninstance = \"db-1\"\nviews = [\"vnc\"]\n",
+            "db",
+        )
+        .unwrap();
+        let VncSource::Oci(o) = &vnc(&c).source else {
+            panic!()
+        };
+        assert_eq!(o.instance, "db-1");
+        assert!(c.view(Some(ViewKind::Serial)).is_err());
+        assert!(resolve("[consoles.db]\ntype = \"oci\"\nviews = [\"log\"]\n", "db").is_err());
+    }
+
+    #[test]
+    fn defaults_apply_where_they_fit() {
+        let c = config(
+            r#"
+[defaults]
+keymap = "de"
+cloud = "prod"
+read_only = true
+
+[consoles.lab]
+type = "vnc"
+
+[consoles.web]
+type = "openstack"
+cloud = "test"
+"#,
+        );
+        let lab = c.console("lab").unwrap();
+        // `cloud` does not apply to VNC, so the default is ignored there.
+        assert!(vnc(&lab).keymap.is_some() && vnc(&lab).read_only && vnc(&lab).view_only);
+        let web = c.console("web").unwrap();
+        let Target::OpenstackSerial { console, .. } = &web.views[0].target else {
+            panic!()
+        };
+        assert_eq!(console.cloud.as_deref(), Some("test"));
+        assert!(web.read_only);
+        assert!(Config::parse("[defaults]\ntype = \"vnc\"\n", Path::new("c.toml")).is_err());
+    }
+
+    #[test]
+    fn passwords_come_from_files_or_commands() {
+        let c = resolve(
+            "[consoles.lab]\ntype = \"vnc\"\npassword_command = \"rbw get lab\"\n",
+            "lab",
+        )
+        .unwrap();
+        assert_eq!(
+            vnc(&c).password,
+            Some(Secret::Command("rbw get lab".into()))
+        );
+        for bad in [
+            "password_file = \"relative\"",
+            "password_file = \"/nix/store/x-pw\"",
+            "password_file = \"/run/pw\"\npassword_command = \"true\"",
+            "password_command = \" \"",
+        ] {
+            let toml = format!("[consoles.lab]\ntype = \"vnc\"\n{bad}\n");
+            assert!(resolve(&toml, "lab").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn commands_and_names_are_checked() {
+        let c = resolve(
+            "[consoles.sol]\ntype = \"command\"\ncommand = \"ipmitool sol activate\"\n",
+            "sol",
+        )
+        .unwrap();
+        assert_eq!(
+            c.views[0].target,
+            Target::Command("ipmitool sol activate".into())
+        );
+        assert!(resolve("[consoles.sol]\ntype = \"command\"\n", "sol").is_err());
+        assert!(resolve("[consoles.x]\n", "x").is_err());
+        for name in ["-x", "a b", "a/b", ""] {
+            let toml = format!("[consoles.\"{name}\"]\ntype = \"vnc\"\n");
+            assert!(Config::parse(&toml, Path::new("c.toml")).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn json_has_the_same_structure_and_later_files_win() {
+        let json = Config::parse(
+            r#"{"defaults":{"keymap":"us"},"consoles":{"lab":{"type":"vnc","port":5901}}}"#,
+            Path::new("c.json"),
+        )
+        .unwrap();
+        let toml = config(
+            "[consoles.lab]\ntype = \"vnc\"\nport = 5902\n[consoles.other]\ntype = \"vnc\"\n",
+        );
+        let merged = toml.merge(json);
+        let lab = merged.console("lab").unwrap();
+        let VncSource::Direct(d) = &vnc(&lab).source else {
+            panic!()
+        };
+        assert_eq!(d.port, 5901);
+        assert!(merged.console("other").is_ok());
+        assert_eq!(merged.names().count(), 2);
+    }
+
+    #[test]
+    fn the_example_configuration_is_valid() {
+        let text = include_str!("../../../examples/config.toml");
+        let c = Config::parse(text, Path::new("examples/config.toml")).unwrap();
+        for name in c.names() {
+            c.console(name).unwrap_or_else(|e| panic!("{name}: {e:#}"));
+        }
+        assert_eq!(c.names().count(), 5);
+    }
+
+    #[test]
+    fn a_missing_file_is_empty_only_when_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(Config::read(&path, true).unwrap().consoles.is_empty());
+        assert!(Config::read(&path, false).is_err());
+    }
+}

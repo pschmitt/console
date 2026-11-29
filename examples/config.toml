@@ -1,0 +1,39 @@
+# An example ~/.config/console/config.toml. Every setting is described in
+# docs/configuration.md.
+
+[defaults]
+keymap = "us"
+
+# The serial console of an OpenStack server, falling back to its console
+# log; F6 or `--view vnc` switches to the graphical console.
+[consoles.web-1]
+type = "openstack"
+cloud = "prod"
+description = "web frontend"
+
+# The graphical console of an OCI instance first, the serial console second.
+[consoles.db-1]
+type = "oci"
+profile = "prod"
+identity = "~/.ssh/oci_rsa"
+views = ["vnc", "serial"]
+
+# A VNC desktop behind an SSH tunnel (ssh -L 5901:localhost:5900 lab).
+[consoles.lab]
+type = "vnc"
+port = 5901
+password_command = "rbw get lab-vnc"
+resize_remote = true
+
+# A read-only view of a kiosk on the local network.
+[consoles.kiosk]
+type = "vnc"
+host = "kiosk.example.com"
+allow_remote = true
+password_file = "~/.config/console/kiosk.pw"
+read_only = true
+
+# Serial over LAN through a BMC.
+[consoles.bmc-3]
+type = "command"
+command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"

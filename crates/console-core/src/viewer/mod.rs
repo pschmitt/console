@@ -1,30 +1,55 @@
-//! The dashboard's side of the built-in VNC viewer: starting and stopping the
-//! session with the selection, turning its events into pixels, drawing the
-//! image in the console pane, and forwarding the keyboard and the mouse.
+//! The built-in VNC viewer as a ratatui pane: starting and stopping the
+//! session, turning its events into pixels, drawing the picture, and
+//! forwarding the keyboard and the mouse.
 //!
-//! The network side lives in [`super::vnc`] and runs on its own thread; the
-//! picture is drawn by [`crate::vnc_graphics`] with the terminal's graphics
-//! protocol, after the text of each frame.
+//! The network side lives in [`session`] and runs on its own thread; the
+//! picture is drawn by [`graphics`] with the terminal's graphics protocol,
+//! after the text of each frame ([`Viewer::draw_image`]).
+//!
+//! A host application keeps one [`Viewer`] per graphical console and calls,
+//! in its event loop:
+//!
+//! * [`Viewer::start`] when the pane is shown, [`Viewer::stop`] when not;
+//! * [`Viewer::pump`] once per turn, before drawing;
+//! * [`Viewer::draw`] inside `Terminal::draw`, then [`Viewer::draw_image`];
+//! * [`Viewer::send_key`] and [`Viewer::mouse`] while the pane has the
+//!   keyboard, [`Viewer::release`] when it loses it;
+//! * [`Viewer::resized`] on a terminal resize, [`Viewer::shutdown`] at exit.
+
+pub mod graphics;
+pub mod session;
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 
-use super::vnc::{Event, Session, graphics_context_problem};
-use super::{
-    App, Focus, VNC_BYTES, VNC_EVENTS, VNC_RESIZE_DELAY, VNC_RESIZE_MIN, VNC_TMUX_PROBE, VncRun,
-    VncState, contains,
-};
-use crate::vnc::{Input, Pointer};
-use crate::vnc_graphics::renderer::Rect as ImageRect;
-use crate::vnc_graphics::{self, PaneRect, Renderer};
+use self::graphics::renderer::Rect as ImageRect;
+use self::graphics::{PaneRect, Renderer};
+use self::session::{Event, Session, graphics_context_problem};
+use crate::endpoint::{VncEndpoint, VncSource};
+use crate::vnc::keymap::Layout;
+use crate::vnc::{Input, Pointer, ScreenLayout};
+
+/// Events and pixel bytes taken from a session per turn of the loop.
+const EVENTS: usize = 64;
+const BYTES: usize = 8 << 20;
+/// How long a tmux session gets to say whether it passes images through.
+const TMUX_PROBE: Duration = Duration::from_secs(2);
+/// How long the pane size has to hold still before the remote desktop is
+/// asked to follow it (only with `resize_remote`).
+const RESIZE_DELAY: Duration = Duration::from_millis(400);
+/// Smallest size worth asking a remote desktop for.
+const RESIZE_MIN: u16 = 160;
+
+/// Set to trace what the viewer learns about the server.
+pub const TRACE_ENV: &str = "CONSOLE_VNC_TRACE";
 
 /// Shown when the terminal cannot display the picture and nothing more
 /// specific is known (outside tmux the reason is always known).
@@ -32,7 +57,7 @@ const NO_GRAPHICS: &str = "This terminal cannot show the remote desktop: it need
 
 /// Shown when tmux did not answer in time: it is not installed, or the
 /// session is not reachable from here.
-const NO_TMUX_ANSWER: &str = "Could not ask tmux about the terminal (is `tmux` on PATH, and is the session reachable?). Press Ctrl+R to try again, or set LUKS_SSH_UNLOCK_GRAPHICS=kitty if the terminal behind tmux shows images.";
+const NO_TMUX_ANSWER: &str = "Could not ask tmux about the terminal (is `tmux` on PATH, and is the session reachable?). Press Ctrl+R to try again, or set CONSOLE_GRAPHICS=kitty if the terminal behind tmux shows images.";
 
 fn running_as_root() -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
@@ -43,155 +68,264 @@ fn image_rect(r: crate::vnc::Rect) -> ImageRect {
     ImageRect::new(r.x, r.y, r.width, r.height)
 }
 
-impl App {
-    /// The selected target's VNC pane (`.0` target, `.1` command), when the
-    /// command that is shown is a VNC endpoint.
-    #[cfg(test)]
-    pub(super) fn vnc_cmd(&self) -> Option<(usize, usize)> {
-        let (t, c) = self.console_cmd()?;
-        self.targets[t].cmds[c].vnc.is_some().then_some((t, c))
+fn contains(r: Rect, x: u16, y: u16) -> bool {
+    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+}
+
+/// A right-aligned hint goes on a pane's title line only when it fits beside
+/// the title, which must stay readable.
+pub fn hint_fits(width: u16, title: usize, hint: &str) -> bool {
+    title + hint.chars().count() + 4 <= usize::from(width)
+}
+
+/// Draw a loading screen in the middle of AREA.
+pub fn render_loading(f: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
+    let top = area.height.saturating_sub(lines.len() as u16) / 2;
+    let area = Rect {
+        y: area.y + top,
+        height: area.height - top,
+        ..area
+    };
+    f.render_widget(
+        Paragraph::new(lines).centered().wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+/// The live session (at most one per viewer).
+struct Run {
+    session: Session,
+    /// The first pixels have arrived: the image can be drawn.
+    framed: bool,
+    layout: Option<ScreenLayout>,
+    /// Pointer buttons held on the remote desktop, and where it is.
+    buttons: u8,
+    pointer: (u16, u16),
+    /// The pane size wanted by the remote desktop, and since when; the last
+    /// size that was asked for.
+    resize: Option<((u16, u16), Instant)>,
+    resized: Option<(u16, u16)>,
+    /// The guest's keyboard layout, and whether the server takes scancodes
+    /// (keys then go as the guest's layout types them).
+    keymap: Layout,
+    scancodes: bool,
+    /// When the session was started, for the loading screen.
+    started: Instant,
+}
+
+/// How the host application wants the pane drawn.
+#[derive(Debug, Clone, Default)]
+pub struct PaneOptions<'a> {
+    /// The pane's title.
+    pub title: &'a str,
+    /// The keyboard and mouse go to the remote desktop.
+    pub captured: bool,
+    /// The border when the pane does not have the keyboard.
+    pub border: Style,
+    /// Something (a dialog) covers the pane: the picture is taken off.
+    pub obscured: bool,
+    /// The pane fills the terminal: the picture is placed directly, also
+    /// outside tmux.
+    pub fullscreen: bool,
+    /// The key that gives the keyboard back to the host application.
+    pub detach_key: &'a str,
+    /// Other views can be switched to (F6).
+    pub more_views: bool,
+}
+
+/// A graphical console in a pane.
+pub struct Viewer {
+    endpoint: VncEndpoint,
+    run: Option<Run>,
+    /// Terminal graphics were looked for since the viewer last (re)started.
+    checked: bool,
+    /// When the terminal was first asked about graphics (inside tmux that is
+    /// answered by a background thread, a moment later).
+    probing: Option<Instant>,
+    /// What was found, or why the viewer cannot draw.
+    transport: Option<graphics::Transport>,
+    problem: Option<String>,
+    renderer: Option<Renderer>,
+    /// A renderer that was let go of, whose images are deleted at the next draw.
+    retired: Option<Renderer>,
+    /// The inside of the pane the image goes in; set while drawing a frame,
+    /// and only when the image is to be seen.
+    area: Option<Rect>,
+    /// The image is drawn with Unicode placeholders, not placed.
+    placeholders: bool,
+    /// Drawing waits for the rate limit.
+    more: bool,
+    /// The keyboard toggle (`Ctrl+T`), which wins over the configuration.
+    view_only: Option<bool>,
+    /// What the pane says: the current step, or why the session ended.
+    note: String,
+    /// The last session ended; it is not started again until a restart.
+    ended: Option<Instant>,
+    /// The next start makes room whatever the configuration says (OCI).
+    force: bool,
+}
+
+impl Viewer {
+    pub fn new(endpoint: VncEndpoint) -> Self {
+        Self {
+            endpoint,
+            run: None,
+            checked: false,
+            probing: None,
+            transport: None,
+            problem: None,
+            renderer: None,
+            retired: None,
+            area: None,
+            placeholders: false,
+            more: false,
+            view_only: None,
+            note: String::new(),
+            ended: None,
+            force: false,
+        }
     }
 
-    /// Does the keyboard stay with the dashboard for this endpoint? The
-    /// keyboard toggle (`Ctrl+T`) wins over the configured default.
-    pub(super) fn vnc_view_only(&self, t: usize, c: usize) -> bool {
-        self.targets[t].extra[c].vnc_view_only.unwrap_or_else(|| {
-            self.targets[t].cmds[c]
-                .vnc
-                .as_ref()
-                .is_some_and(|v| v.view_only)
-        })
+    pub fn endpoint(&self) -> &VncEndpoint {
+        &self.endpoint
     }
 
-    /// The session of this pane, once its first picture is in.
-    fn vnc_ready(&self, t: usize, c: usize) -> Option<&VncRun> {
-        self.vnc
-            .run
-            .as_ref()
-            .filter(|r| (r.t, r.c) == (t, c) && r.framed)
+    /// A session is running (connecting, or showing the desktop).
+    pub fn running(&self) -> bool {
+        self.run.is_some()
     }
 
-    /// How long the event loop may wait for a key.
-    pub(super) fn poll_ms(&self) -> u64 {
-        if self.vnc.more {
+    /// The desktop is on the screen.
+    pub fn framed(&self) -> bool {
+        self.run.as_ref().is_some_and(|r| r.framed)
+    }
+
+    /// The last session ended, and why (`None` while one runs or none was
+    /// started).
+    pub fn ended(&self) -> Option<&str> {
+        self.ended.map(|_| self.note.as_str())
+    }
+
+    /// Does the keyboard stay with the host application?
+    pub fn view_only(&self) -> bool {
+        self.endpoint.read_only || self.view_only.unwrap_or(self.endpoint.view_only)
+    }
+
+    /// Flip view-only (`Ctrl+T`); not possible for a read-only console.
+    /// Returns the new state.
+    pub fn toggle_view_only(&mut self) -> bool {
+        if !self.endpoint.read_only {
+            self.view_only = Some(!self.view_only());
+            if self.view_only() {
+                self.release();
+            }
+        }
+        self.view_only()
+    }
+
+    /// How long the event loop may wait for input.
+    pub fn poll_ms(&self) -> u64 {
+        if self.more {
             5
-        } else if self.vnc.run.is_some() {
+        } else if self.run.is_some() {
             20
-        } else if self.console_live() {
-            15
         } else {
             150
         }
     }
 
-    /// Let go of the session: it stops by itself, without the dashboard
-    /// waiting for it, and the picture is taken off the screen.
-    pub(super) fn stop_vnc(&mut self) {
-        if let Some(run) = self.vnc.run.take() {
-            let slot = &mut self.targets[run.t].extra[run.c];
-            slot.run_id = 0;
-            slot.running = false;
-            slot.finished_at = None;
-            // `run` drops here, which stops the session.
-        }
-        self.vnc.retire();
+    /// Let go of the session: it stops by itself, without waiting for it,
+    /// and the picture is taken off the screen.
+    pub fn stop(&mut self) {
+        self.run = None;
+        self.retire();
     }
 
-    /// Start the viewer again (`Ctrl+R`, `F5`, `r`): terminal graphics are
-    /// looked for once more, and the connection is made anew.
-    pub(super) fn restart_vnc(&mut self) {
-        self.stop_vnc();
-        self.force_reload = true;
-        self.vnc.checked = false;
-        self.vnc.probing = None;
+    /// Start again (`Ctrl+R`, `F5`): terminal graphics are looked for once
+    /// more, and the connection is made anew.
+    pub fn restart(&mut self) {
+        self.stop();
+        self.force = true;
+        self.checked = false;
+        self.probing = None;
+        self.ended = None;
+        self.note.clear();
         // The user may have just set `allow-passthrough` or moved the tmux
         // session to another terminal: ask tmux again.
-        vnc_graphics::transport::recheck();
-        if self.has_extras && !self.visible().is_empty() {
-            let t = self.selected();
-            let c = self.extra_c(t);
-            if self.targets[t].cmds.get(c).is_some_and(|x| x.vnc.is_some()) {
-                let slot = &mut self.targets[t].extra[c];
-                slot.finished_at = None;
-                slot.running = false;
-                slot.vnc_note.clear();
-            }
-        }
+        graphics::transport::recheck();
+        self.start();
     }
 
-    /// Start the selected target's VNC session, unless one is running or
-    /// the last one ended (that stays as it is until a restart).
-    pub(super) fn fetch_vnc(&mut self, t: usize, c: usize) {
-        {
-            let slot = &self.targets[t].extra[c];
-            if slot.running || slot.finished_at.is_some() {
-                return;
-            }
+    /// Let go of the renderer; its images go away at the next draw.
+    fn retire(&mut self) {
+        if let Some(r) = self.renderer.take() {
+            self.retired = Some(r);
         }
-        if !self.vnc.checked {
-            self.vnc.transport = None;
-            self.vnc.problem = graphics_context_problem();
-            if self.vnc.problem.is_none() {
+        self.area = None;
+        self.placeholders = false;
+        self.more = false;
+    }
+
+    /// Start the session, unless one is running or the last one ended (that
+    /// stays as it is until a restart). Call it every turn while the pane is
+    /// shown: the terminal check inside tmux takes a moment.
+    pub fn start(&mut self) {
+        if self.run.is_some() || self.ended.is_some() {
+            return;
+        }
+        if !self.checked {
+            self.transport = None;
+            self.problem = graphics_context_problem();
+            if self.problem.is_none() {
                 // Right after a restart the old answer may predate the user's
                 // change of `allow-passthrough`: wait for the new one.
-                let in_tmux = std::env::var_os("TMUX").is_some_and(|v| !v.is_empty());
-                let since = *self.vnc.probing.get_or_insert_with(Instant::now);
+                let in_tmux = graphics::transport::in_tmux();
+                let since = *self.probing.get_or_insert_with(Instant::now);
                 if in_tmux
                     && !running_as_root()
-                    && vnc_graphics::transport::recheck_pending()
-                    && since.elapsed() < VNC_TMUX_PROBE
+                    && graphics::transport::recheck_pending()
+                    && since.elapsed() < TMUX_PROBE
                 {
                     return;
                 }
-                self.vnc.transport = vnc_graphics::detect();
-                if self.vnc.transport.is_none() {
+                self.transport = graphics::detect();
+                if self.transport.is_none() {
                     // A known reason is shown at once. Inside tmux the answer
                     // comes from a background thread, a moment after the
                     // question (never as root: it does not ask there).
-                    let reason = vnc_graphics::unsupported_reason();
+                    let reason = graphics::unsupported_reason();
                     let asking = in_tmux && !running_as_root();
-                    if reason.is_none() && asking && since.elapsed() < VNC_TMUX_PROBE {
+                    if reason.is_none() && asking && since.elapsed() < TMUX_PROBE {
                         return;
                     }
-                    self.vnc.problem = Some(reason.unwrap_or_else(|| {
+                    self.problem = Some(reason.unwrap_or_else(|| {
                         if asking { NO_TMUX_ANSWER } else { NO_GRAPHICS }.to_string()
                     }));
                 }
             }
-            self.vnc.checked = true;
+            self.checked = true;
         }
-        if let Some(problem) = self.vnc.problem.clone() {
+        if let Some(problem) = self.problem.clone() {
             // Do not connect to a desktop that cannot be shown.
-            let slot = &mut self.targets[t].extra[c];
-            slot.finished_at = Some(Instant::now());
-            slot.vnc_note = problem;
+            self.ended = Some(Instant::now());
+            self.note = problem;
             return;
         }
-        let (Some(transport), Some(mut endpoint)) =
-            (self.vnc.transport, self.targets[t].cmds[c].vnc.clone())
-        else {
+        let Some(transport) = self.transport else {
             return;
         };
-        // A restart (Ctrl+R) makes room whatever the configuration says.
-        if std::mem::take(&mut self.force_reload)
-            && let crate::console::VncSource::Oci(oci) = &mut endpoint.source
+        let mut endpoint = self.endpoint.clone();
+        // A restart makes room whatever the configuration says.
+        if std::mem::take(&mut self.force)
+            && let VncSource::Oci(oci) = &mut endpoint.source
         {
             oci.keep_others = false;
         }
-        self.extra_gen += 1;
-        let slot = &mut self.targets[t].extra[c];
-        slot.run_id = self.extra_gen;
-        slot.running = true;
-        slot.restart = false;
-        slot.finished_at = None;
-        slot.vnc_note = endpoint.first_step();
-        self.vnc.renderer = Some(Renderer::new(transport));
-        let keymap = endpoint
-            .keymap
-            .unwrap_or_else(crate::vnc::keymap::Layout::detect);
-        self.vnc.run = Some(VncRun {
-            t,
-            c,
+        self.ended = None;
+        self.note = endpoint.first_step();
+        self.renderer = Some(Renderer::new(transport));
+        let keymap = endpoint.keymap.unwrap_or_else(Layout::detect);
+        self.run = Some(Run {
             keymap,
             scancodes: false,
             started: Instant::now(),
@@ -206,14 +340,13 @@ impl App {
     }
 
     /// Take what the session has produced since the last turn of the loop.
-    pub(super) fn pump_vnc(&mut self) {
-        let VncState { run, renderer, .. } = &mut self.vnc;
-        let Some(run) = run.as_mut() else { return };
-        let (t, c) = (run.t, run.c);
+    pub fn pump(&mut self) {
+        let Some(run) = self.run.as_mut() else { return };
+        let renderer = &mut self.renderer;
         let mut ended = None;
         let mut note = None;
         let mut dropped = false;
-        for event in run.session.drain(VNC_EVENTS, VNC_BYTES) {
+        for event in run.session.drain(EVENTS, BYTES) {
             match event {
                 Event::Resolution(w, h) => {
                     if let Some(r) = renderer.as_mut() {
@@ -245,8 +378,8 @@ impl App {
                 }
                 Event::Layout(layout) => run.layout = Some(layout),
                 Event::Scancodes => {
-                    if std::env::var_os("LSU_VNC_TRACE").is_some() {
-                        eprintln!("[LSU_VNC_TRACE] the server takes scancodes");
+                    if std::env::var_os(TRACE_ENV).is_some() {
+                        eprintln!("[{TRACE_ENV}] the server takes scancodes");
                     }
                     run.scancodes = true;
                 }
@@ -258,10 +391,10 @@ impl App {
             }
         }
         // The remote desktop is asked to follow the pane once the pane has
-        // held still for a moment (only with `resizeRemote`).
+        // held still for a moment (only with `resize_remote`).
         if ended.is_none()
             && let Some((want, since)) = run.resize
-            && since.elapsed() >= VNC_RESIZE_DELAY
+            && since.elapsed() >= RESIZE_DELAY
             && let Some(layout) = &run.layout
             && let [screen] = layout.screens.as_slice()
         {
@@ -277,7 +410,6 @@ impl App {
                 run.resize = None;
             }
         }
-        let slot = &mut self.targets[t].extra[c];
         if note.is_none() && dropped && !run.framed {
             note = Some(
                 "the desktop sent pixels that do not fit its reported size; waiting for a usable picture"
@@ -285,42 +417,31 @@ impl App {
             );
         }
         if let Some(note) = note {
-            slot.vnc_note = note;
+            self.note = note;
         }
         if let Some(reason) = ended {
-            slot.running = false;
-            slot.run_id = 0;
-            slot.finished_at = Some(Instant::now());
-            slot.vnc_note = reason.unwrap_or_else(|| "the connection was closed".to_string());
-            self.vnc.run = None;
-            self.vnc.retire();
+            self.ended = Some(Instant::now());
+            self.note = reason.unwrap_or_else(|| "the connection was closed".to_string());
+            self.run = None;
+            self.retire();
         }
     }
 
     /// Remember the size the remote desktop should take, when the pane's
-    /// size changes and `resizeRemote` is set.
+    /// size changes and `resize_remote` is set.
     fn want_remote_size(&mut self, pane: PaneRect) {
-        let Some((t, c)) = self.vnc.run.as_ref().map(|r| (r.t, r.c)) else {
-            return;
-        };
-        let enabled = self.targets[t].cmds[c]
-            .vnc
-            .as_ref()
-            .is_some_and(|v| v.resize_remote)
-            && !self.vnc_view_only(t, c);
-        if !enabled {
+        if !self.endpoint.resize_remote || self.view_only() {
             return;
         }
         let Some(want) = self
-            .vnc
             .renderer
             .as_ref()
             .and_then(|r| r.pane_pixels(pane))
-            .filter(|(w, h)| *w >= VNC_RESIZE_MIN && *h >= VNC_RESIZE_MIN)
+            .filter(|(w, h)| *w >= RESIZE_MIN && *h >= RESIZE_MIN)
         else {
             return;
         };
-        let Some(run) = self.vnc.run.as_mut() else {
+        let Some(run) = self.run.as_mut() else {
             return;
         };
         if run.resized == Some(want) {
@@ -332,9 +453,9 @@ impl App {
 
     /// Use direct Kitty placements for every tmux pane. Virtual placeholders
     /// rely on a separate tmux redraw and can lag behind live framebuffer swaps.
-    fn paint_placeholders(&mut self, buf: &mut Buffer, pane: PaneRect) -> bool {
-        let direct = self.extra_full || vnc_graphics::transport::in_tmux();
-        let Some(renderer) = self.vnc.renderer.as_mut() else {
+    fn paint_placeholders(&mut self, buf: &mut Buffer, pane: PaneRect, fullscreen: bool) -> bool {
+        let direct = fullscreen || graphics::transport::in_tmux();
+        let Some(renderer) = self.renderer.as_mut() else {
             return false;
         };
         renderer.set_tmux_direct(direct);
@@ -351,23 +472,18 @@ impl App {
         true
     }
 
-    /// A VNC pane: the picture once there is one (drawn after the frame; the
-    /// pane's inside stays empty for it), otherwise what is going on.
-    pub(super) fn draw_vnc_pane(
-        &mut self,
-        f: &mut Frame,
-        area: Rect,
-        (idx, c): (usize, usize),
-        title: String,
-    ) {
-        let slot = &self.targets[idx].extra[c];
-        let cmd = &self.targets[idx].cmds[c];
-        let running = slot.running;
-        let view_only = self.vnc_view_only(idx, c);
-        let captured = self.console_captured();
-        let remote = cmd.vnc.as_ref().is_some_and(|v| v.unencrypted_remote());
-        let mut spans = vec![Span::raw(title.trim_end().to_string())];
-        if running && view_only {
+    /// The pane: the picture once there is one (drawn by
+    /// [`Viewer::draw_image`] after the frame; the pane's inside stays empty
+    /// for it), otherwise what is going on.
+    pub fn draw(&mut self, f: &mut Frame, area: Rect, opts: &PaneOptions<'_>) {
+        self.area = None;
+        let running = self.run.is_some();
+        let view_only = self.view_only();
+        let remote = self.endpoint.unencrypted_remote();
+        let mut spans = vec![Span::raw(opts.title.trim_end().to_string())];
+        if running && self.endpoint.read_only {
+            spans.push(Span::raw(" · read-only"));
+        } else if running && view_only {
             spans.push(Span::raw(" · view-only"));
         }
         if remote {
@@ -376,28 +492,38 @@ impl App {
         }
         spans.push(Span::raw(" "));
         let title_width: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-        let mut block = super::pane()
+        let mut block = Block::new()
+            .borders(Borders::TOP)
             .title(Line::from(spans))
-            .border_style(if captured {
+            .border_style(if opts.captured {
                 Style::new().yellow().bold()
             } else {
-                self.border(Focus::Extra)
+                opts.border
             });
-        let hint = if captured {
-            Some(if self.targets[idx].cmds.len() > 1 {
-                " Ctrl+] back to dashboard · Ctrl+T view-only · Ctrl+R/F5 restart · F6 next view "
-            } else {
-                " Ctrl+] back to dashboard · Ctrl+T view-only · Ctrl+R/F5 restart "
-            })
-        } else if running && view_only {
-            Some(" Ctrl+T sends the keyboard to the desktop ")
-        } else if running {
-            Some(" click or ⇧↓ to control ")
+        let toggle = if self.endpoint.read_only {
+            ""
+        } else {
+            " · Ctrl+T view-only"
+        };
+        let hint = if opts.captured {
+            Some(format!(
+                " {} back{toggle} · Ctrl+R/F5 restart{} ",
+                opts.detach_key,
+                if opts.more_views {
+                    " · F6 next view"
+                } else {
+                    ""
+                }
+            ))
+        } else if running && view_only && !self.endpoint.read_only {
+            Some(" Ctrl+T sends the keyboard to the desktop ".to_string())
+        } else if running && !view_only {
+            Some(" click or ⇧↓ to control ".to_string())
         } else {
             None
         };
         // Never over the title (it may carry a warning such as UNENCRYPTED).
-        if let Some(hint) = hint.filter(|h| super::hint_fits(area.width, title_width, h)) {
+        if let Some(hint) = hint.filter(|h| hint_fits(area.width, title_width, h)) {
             block = block.title(Line::from(hint).right_aligned());
         }
         let inner = block.inner(area);
@@ -405,48 +531,42 @@ impl App {
         if inner.width == 0 || inner.height == 0 {
             return;
         }
-        if running && self.vnc_ready(idx, c).is_some() && self.vnc.renderer.is_some() {
+        if self.framed() && self.renderer.is_some() {
             // Under a dialog the picture goes away; the cells stay empty.
-            if !self.vnc_obscured() {
+            if !opts.obscured {
                 let pane = PaneRect::new(inner.x, inner.y, inner.width, inner.height);
-                self.vnc.area = Some(inner);
-                self.vnc.placeholders = self.paint_placeholders(f.buffer_mut(), pane);
+                self.area = Some(inner);
+                self.placeholders = self.paint_placeholders(f.buffer_mut(), pane, opts.fullscreen);
                 self.want_remote_size(pane);
             }
             return;
         }
-        let slot = &self.targets[idx].extra[c];
         let mut lines = Vec::new();
-        if running {
-            let note = if slot.vnc_note.is_empty() {
+        if let Some(run) = &self.run {
+            let note = if self.note.is_empty() {
                 "connecting…"
             } else {
-                &slot.vnc_note
+                &self.note
             };
-            let elapsed = self
-                .vnc
-                .run
-                .as_ref()
-                .filter(|r| (r.t, r.c) == (idx, c))
-                .map_or(Duration::ZERO, |r| r.started.elapsed());
-            let oci = cmd
-                .vnc
-                .as_ref()
-                .is_some_and(|v| matches!(v.source, crate::console::VncSource::Oci(_)));
-            let hint = if oci {
+            let hint = if matches!(self.endpoint.source, VncSource::Oci(_)) {
                 "OCI sets a console connection up first: this can take a minute"
             } else {
                 "still waiting for the desktop's first picture"
             };
-            let loading = loading_screen("Opening the graphical console", note, elapsed, hint);
-            super::render_loading(f, inner, loading);
+            let loading = loading_screen(
+                "Opening the graphical console",
+                note,
+                run.started.elapsed(),
+                hint,
+            );
+            render_loading(f, inner, loading);
             return;
-        } else if slot.finished_at.is_some() {
-            lines.push(Line::from(slot.vnc_note.clone().red()));
+        } else if self.ended.is_some() {
+            lines.push(Line::from(self.note.clone().red()));
             lines.push(Line::default());
             let mut hint = String::from("Ctrl+R or F5 starts the viewer again");
-            if self.targets[idx].cmds.len() > 1 {
-                hint.push_str("; c or F6 shows the next view (such as the serial console)");
+            if opts.more_views {
+                hint.push_str("; F6 shows the next view (such as the serial console)");
             }
             lines.push(Line::from(hint.dim()));
         } else {
@@ -455,29 +575,22 @@ impl App {
         f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
     }
 
-    /// Kitty placements can cover terminal text, so hide them under dialogs.
-    pub(super) fn vnc_obscured(&self) -> bool {
-        self.confirm.is_some() || self.help || self.info || self.filtering
-    }
-
     /// Put the picture on the screen (or take it off), after the frame's
     /// text. Failures to write are the terminal's, and show up in the next
     /// frame.
-    pub(super) fn draw_vnc_image(&mut self) {
+    pub fn draw_image(&mut self) {
         let mut out = io::stdout().lock();
-        if let Some(mut old) = self.vnc.retired.take() {
+        if let Some(mut old) = self.retired.take() {
             let _ = old.teardown(&mut out);
         }
-        let area = self.vnc.area;
-        let placeholders = self.vnc.placeholders;
-        let Some(renderer) = self.vnc.renderer.as_mut() else {
+        let Some(renderer) = self.renderer.as_mut() else {
             let _ = out.flush();
             return;
         };
-        let more = match area {
+        let more = match self.area {
             Some(area) => {
                 let pane = PaneRect::new(area.x, area.y, area.width, area.height);
-                if placeholders {
+                if self.placeholders {
                     renderer.transmit(&mut out)
                 } else {
                     renderer.draw(&mut out, pane)
@@ -485,7 +598,7 @@ impl App {
             }
             None => renderer.hide(&mut out).map(|()| false),
         };
-        self.vnc.more = more.unwrap_or(false);
+        self.more = more.unwrap_or(false);
         let _ = out.flush();
     }
 
@@ -493,8 +606,8 @@ impl App {
     /// next frame starts with fresh Kitty ids at the new cell geometry. A
     /// direct placement stays up until its rescaled replacement is placed:
     /// deleting it first left the pane blank for the whole upload.
-    pub(super) fn vnc_resized(&mut self) {
-        if let Some(renderer) = self.vnc.renderer.as_mut() {
+    pub fn resized(&mut self) {
+        if let Some(renderer) = self.renderer.as_mut() {
             if renderer.has_virtual_image() {
                 let _ = renderer.teardown(&mut io::stdout().lock());
             } else {
@@ -504,21 +617,22 @@ impl App {
     }
 
     /// Quit: the session ends and every image is deleted from the terminal.
-    pub(super) fn shutdown_vnc(&mut self) {
-        self.stop_vnc();
-        if !self.rage_quit {
-            super::vnc::wait_oci_closed(std::time::Duration::from_secs(4));
+    /// With WAIT, OCI tunnels get a few seconds to close.
+    pub fn shutdown(&mut self, wait: bool) {
+        self.stop();
+        if wait {
+            session::wait_oci_closed(Duration::from_secs(4));
         }
         let mut out = io::stdout().lock();
-        if let Some(mut old) = self.vnc.retired.take() {
+        if let Some(mut old) = self.retired.take() {
             let _ = old.teardown(&mut out);
         }
         let _ = out.flush();
     }
 
     /// Let go of the buttons the remote desktop holds down.
-    pub(super) fn vnc_release(&mut self) {
-        if let Some(run) = self.vnc.run.as_mut()
+    pub fn release(&mut self) {
+        if let Some(run) = self.run.as_mut()
             && run.buttons != 0
         {
             let (x, y) = run.pointer;
@@ -529,40 +643,37 @@ impl App {
     }
 
     /// Send a key to the remote desktop (dropped until its first picture:
-    /// the keys would otherwise be replayed into whatever shows up).
-    pub(super) fn vnc_send_key(
-        &mut self,
-        (t, c): (usize, usize),
-        code: ratatui::crossterm::event::KeyCode,
-        mods: ratatui::crossterm::event::KeyModifiers,
-    ) {
-        if let Some(run) = self.vnc_ready(t, c) {
+    /// the keys would otherwise be replayed into whatever shows up, and
+    /// always in view-only mode).
+    pub fn send_key(&mut self, code: KeyCode, mods: KeyModifiers) {
+        if self.view_only() {
+            return;
+        }
+        if let Some(run) = self.run.as_ref().filter(|r| r.framed) {
             let layout = run.scancodes.then_some(run.keymap);
             run.session
-                .send_keys(&super::vnc::key_events(code, mods, layout));
+                .send_keys(&session::key_events(code, mods, layout));
         }
     }
 
-    /// A mouse event over the picture. `true`: it was for the remote desktop
-    /// (or swallowed), the dashboard has nothing to do with it. The click
-    /// that gives the pane the focus is the dashboard's.
-    pub(super) fn vnc_mouse(&mut self, m: MouseEvent) -> bool {
-        if !self.console_captured() {
-            // The keyboard went elsewhere: what is held down is let go of.
-            self.vnc_release();
+    /// A mouse event while the pane has the keyboard. `true`: it was for the
+    /// remote desktop (or swallowed); `false`: it is outside the picture and
+    /// the host application may handle it.
+    pub fn mouse(&mut self, m: MouseEvent) -> bool {
+        if self.view_only() {
+            self.release();
             return false;
         }
-        let Some(area) = self.vnc.area else {
+        let Some(area) = self.area else {
             return false;
         };
         let (x, y) = (m.column, m.row);
-        let held = self.vnc.run.as_ref().is_some_and(|r| r.buttons != 0);
+        let held = self.run.as_ref().is_some_and(|r| r.buttons != 0);
         let releasing = held && matches!(m.kind, MouseEventKind::Up(_) | MouseEventKind::Drag(_));
         if !(contains(area, x, y) || releasing) {
             return false;
         }
-        let VncState { run, renderer, .. } = &mut self.vnc;
-        let (Some(run), Some(renderer)) = (run.as_mut(), renderer.as_ref()) else {
+        let (Some(run), Some(renderer)) = (self.run.as_mut(), self.renderer.as_ref()) else {
             return true;
         };
         if !run.framed {
@@ -620,14 +731,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use super::graphics::Transport;
     use super::*;
-    use crate::vnc_graphics::Transport;
 
     fn rect(x: u16, y: u16, w: u16, h: u16) -> ImageRect {
         ImageRect::new(x, y, w, h)
     }
 
-    /// `pump_vnc` calls the pane "framed" only when the renderer takes the
+    /// `pump` calls the pane "framed" only when the renderer takes the
     /// pixels. These are the cases it relies on.
     #[test]
     fn pixels_before_the_desktop_size_are_not_taken() {
@@ -653,7 +764,7 @@ mod tests {
 /// What a console pane shows until its console is there: what is happening,
 /// for how long, and a spinner, so that a slow start does not look stuck.
 /// HINT is added once it takes long.
-pub(super) fn loading_screen(
+pub fn loading_screen(
     header: &str,
     step: &str,
     elapsed: Duration,

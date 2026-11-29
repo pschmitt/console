@@ -1,0 +1,27 @@
+//! Remote consoles from one configuration: VNC endpoints, the serial,
+//! log and graphical consoles of OpenStack servers and OCI instances, and
+//! commands that run on the terminal.
+//!
+//! * [`config`] reads the configuration and resolves a console by name;
+//! * [`endpoint`] holds the checked graphical endpoints and their secrets;
+//! * [`serial`] and [`oci`] run text consoles on the current terminal;
+//! * [`viewer`] (feature `viewer`) shows a graphical console in a ratatui
+//!   pane with the Kitty graphics protocol;
+//! * [`vnc`] is the RFB client underneath.
+//!
+//! The RFB client and the Kitty renderer are adapted from desktui and
+//! vnc-rs (MIT; see the notices next to their sources).
+
+pub mod config;
+pub mod endpoint;
+pub mod oci;
+pub mod openstack;
+pub mod progress;
+pub mod serial;
+pub mod util;
+#[cfg(feature = "viewer")]
+pub mod viewer;
+pub mod vnc;
+
+pub use config::{Config, Console, Kind, Target, View, ViewKind};
+pub use endpoint::{Secret, VncEndpoint, VncSource};

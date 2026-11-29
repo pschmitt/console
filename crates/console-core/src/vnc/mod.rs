@@ -3,7 +3,7 @@
 //! The protocol implementation is vendored from desktui 0.4.0 and vnc-rs 0.5.3;
 //! see the license and third-party notices in this directory.
 
-#[allow(dead_code)]
+#[allow(dead_code, async_fn_in_trait)]
 pub mod api;
 pub mod backend;
 pub mod keymap;

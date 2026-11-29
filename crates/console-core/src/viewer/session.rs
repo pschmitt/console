@@ -1,5 +1,5 @@
-//! The dashboard's in-process VNC viewer: a session on its own thread, and the
-//! small pieces the dashboard needs around it (key translation, the safety
+//! The in-process VNC client behind [`super::Viewer`]: a session on its own thread, and the
+//! small pieces a viewer needs around it (key translation, the safety
 //! checks for the terminal context).
 //!
 //! The session talks to the dashboard through two bounded channels, so that a
@@ -28,7 +28,7 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
-use crate::console::{OciConsole, VncEndpoint, VncSource};
+use crate::endpoint::{OciConsole, VncEndpoint, VncSource};
 use crate::oci::vnc::{Cancel as OciCancel, VncSession as OciSession};
 use crate::openstack::Kind as OsKind;
 use crate::vnc::keymap::{self, Layout};
@@ -246,7 +246,7 @@ impl Session {
         let thread = {
             let (shared, stop) = (shared.clone(), stop.clone());
             std::thread::Builder::new()
-                .name("lsu-vnc".into())
+                .name("console-vnc".into())
                 .spawn(move || thread_main(endpoint, shared, rx, stop))
         };
         if let Err(e) = thread {
@@ -374,7 +374,7 @@ fn thread_main(
 async fn run(endpoint: VncEndpoint, shared: &Shared, mut rx: mpsc::Receiver<Input>, stop: &Stop) {
     // The password is read here, not by the dashboard, so that a restart reads
     // the file again, and so that it is never kept anywhere else.
-    let password = match crate::console::read_vnc_password(&endpoint) {
+    let password = match crate::endpoint::read_vnc_password(&endpoint) {
         Ok(p) => p,
         Err(e) => return finish(shared, Some(format!("{e:#}")), None).await,
     };
@@ -532,7 +532,7 @@ async fn open_oci(console: &OciConsole) -> Result<OciSession, String> {
     let options = console.options();
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
-        .name("lsu-oci-open".into())
+        .name("console-oci-open".into())
         .spawn(move || {
             // A receiver that is gone drops the session, which cleans up.
             let _ = tx.send(crate::oci::vnc::open(&options, &cancel));
@@ -1331,12 +1331,14 @@ mod tests {
 
     fn endpoint_at(port: u16) -> VncEndpoint {
         VncEndpoint {
-            source: crate::console::VncSource::Direct(crate::console::DirectVnc {
+            source: crate::endpoint::VncSource::Direct(crate::endpoint::DirectVnc {
                 host: "127.0.0.1".into(),
                 port,
                 allow_remote: false,
             }),
-            password_file: None,
+            password: None,
+            username: None,
+            read_only: false,
             view_only: false,
             quality: None,
             compression: None,
@@ -1671,12 +1673,14 @@ mod tests {
             l.local_addr().unwrap().port()
         };
         let endpoint = VncEndpoint {
-            source: crate::console::VncSource::Direct(crate::console::DirectVnc {
+            source: crate::endpoint::VncSource::Direct(crate::endpoint::DirectVnc {
                 host: "127.0.0.1".into(),
                 port,
                 allow_remote: false,
             }),
-            password_file: None,
+            password: None,
+            username: None,
+            read_only: false,
             view_only: false,
             quality: None,
             compression: None,
@@ -1706,12 +1710,14 @@ mod tests {
         // A listener that never answers the RFB handshake.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = VncEndpoint {
-            source: crate::console::VncSource::Direct(crate::console::DirectVnc {
+            source: crate::endpoint::VncSource::Direct(crate::endpoint::DirectVnc {
                 host: "127.0.0.1".into(),
                 port: listener.local_addr().unwrap().port(),
                 allow_remote: false,
             }),
-            password_file: None,
+            password: None,
+            username: None,
+            read_only: false,
             view_only: false,
             quality: None,
             compression: None,

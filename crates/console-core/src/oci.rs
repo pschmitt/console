@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
-use crate::process::shell_quote;
+use crate::util::shell_quote;
 
 pub mod vnc;
 
@@ -57,7 +57,7 @@ const SSH_GRACE: Duration = Duration::from_secs(3);
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 
 /// Settings of one serial console session.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Options {
     /// Instance display name, or its OCID (`ocid1.instance.`...). Required.
     pub instance: String,
