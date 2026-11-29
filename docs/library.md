@@ -35,7 +35,7 @@ let config = Config::load(None)?;
 let console = config.console("web-1")?;
 match &console.view(None)?.target {
     Target::Vnc(endpoint) => { /* show it in a Viewer */ }
-    Target::Rdp(endpoint) => { /* open it with FreeRDP */ }
+    Target::Rdp(endpoint) => { /* show it in a Viewer */ }
     Target::OpenstackSerial { console: os, mode } => {
         console_core::serial::run_openstack(os, *mode, console.read_only)?;
     }

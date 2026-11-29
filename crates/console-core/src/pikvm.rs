@@ -203,12 +203,19 @@ impl ServerCertVerifier for Pinned {
 }
 
 fn tls_config(opts: &Options) -> Result<ClientConfig, Error> {
+    desktop_tls_config(opts.fingerprint, opts.ca_file.as_deref())
+}
+
+pub(crate) fn desktop_tls_config(
+    fingerprint: Option<[u8; 32]>,
+    ca_file: Option<&Path>,
+) -> Result<ClientConfig, Error> {
     let provider: Arc<CryptoProvider> =
         Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
         .map_err(|_| Error::Connect("no usable TLS version"))?;
-    if let Some(fingerprint) = opts.fingerprint {
+    if let Some(fingerprint) = fingerprint {
         let verifier = Pinned {
             fingerprint,
             algorithms: provider.signature_verification_algorithms,
@@ -220,7 +227,7 @@ fn tls_config(opts: &Options) -> Result<ClientConfig, Error> {
     }
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(path) = &opts.ca_file {
+    if let Some(path) = ca_file {
         add_ca_file(&mut roots, path)?;
     }
     Ok(builder.with_root_certificates(roots).with_no_client_auth())

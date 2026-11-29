@@ -73,7 +73,7 @@ enum Exit {
 
 /// Show a graphical view full-screen until the user leaves.
 pub fn show(console: &Console, view: &View) -> Result<i32> {
-    if !matches!(view.target, Target::Vnc(_)) {
+    if !view.target.graphical() {
         return crate::run::external(console, view);
     }
     let mut screen = Screen::enter();
@@ -95,7 +95,7 @@ fn viewer_loop(
     more_views: bool,
     standalone: bool,
 ) -> Result<Exit> {
-    let Target::Vnc(endpoint) = &view.target else {
+    let (Target::Vnc(endpoint) | Target::Rdp(endpoint)) = &view.target else {
         anyhow::bail!("not a graphical view");
     };
     let mut viewer = Viewer::new(endpoint.clone());
@@ -383,10 +383,10 @@ pub fn pick(config: Config, read_only: bool) -> Result<i32> {
             );
             continue;
         };
-        let result = crate::run::session(&console, &view, || {
+        let result = crate::run::session(&console, || {
             let mut view = view.clone();
             loop {
-                if !matches!(view.target, Target::Vnc(_)) {
+                if !view.target.graphical() {
                     break screen.suspend(|| crate::run::external(&console, &view));
                 }
                 match viewer_loop(&mut screen, &console, &view, console.views.len() > 1, false)? {
@@ -413,7 +413,7 @@ fn next_view(console: &Console, view: &View) -> View {
 fn force_read_only(console: &mut Console) {
     console.read_only = true;
     for view in &mut console.views {
-        if let Target::Vnc(e) = &mut view.target {
+        if let Target::Vnc(e) | Target::Rdp(e) = &mut view.target {
             e.read_only = true;
             e.view_only = true;
         }

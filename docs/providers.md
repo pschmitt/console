@@ -17,12 +17,15 @@ Needs: nothing.
 
 ## `rdp`
 
-Opens a separate FreeRDP window and waits for it to close. FreeRDP
-handles server certificate verification and prompts for credentials.
-RDP requires an interactive session and does not support `--read-only`.
+The built-in terminal viewer shows the remote desktop and sends keyboard
+and mouse input. RDP supports view-only and read-only sessions. The
+client connects over TLS, with either Network Level Authentication
+(NLA with NTLM) or TLS security. It verifies the remote certificate before
+authenticating. Configure `tls_fingerprint` or `ca_file` for a server
+certificate outside the public trust roots.
 
-Install FreeRDP’s X11 client (`xfreerdp` or `xfreerdp3` on `PATH`) and use
-an X11 or Xwayland display. On Nix, add `pkgs.freerdp` to your packages.
+RDP uses a fixed desktop size for the session and scales the picture to
+the terminal. Clipboard sharing is unavailable.
 
 ## `pikvm`
 

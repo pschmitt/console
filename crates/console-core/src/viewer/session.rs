@@ -399,6 +399,12 @@ async fn run(endpoint: VncEndpoint, shared: &Shared, mut rx: mpsc::Receiver<Inpu
                 let vnc = Vnc::new(addr, password.as_deref().cloned(), options);
                 vnc.connect().await.map(Live::Vnc).map_err(connect_error)
             }
+            VncSource::Rdp(opts) => {
+                crate::rdp::connect(opts, endpoint.username.as_deref(), secret, endpoint.keymap)
+                    .await
+                    .map(Live::Rdp)
+                    .map_err(|e| format!("{e:#}"))
+            }
             VncSource::PiKvm(opts) => {
                 let password = password
                     .as_ref()
@@ -482,6 +488,7 @@ async fn run(endpoint: VncEndpoint, shared: &Shared, mut rx: mpsc::Receiver<Inpu
 enum Live {
     Vnc(crate::vnc::backend::VncBackend),
     PiKvm(crate::pikvm::PiKvm),
+    Rdp(crate::rdp::Rdp),
 }
 
 impl Backend for Live {
@@ -489,6 +496,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.recv().await,
             Live::PiKvm(b) => b.recv().await,
+            Live::Rdp(b) => b.recv().await,
         }
     }
 
@@ -496,6 +504,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.send(input).await,
             Live::PiKvm(b) => b.send(input).await,
+            Live::Rdp(b) => b.send(input).await,
         }
     }
 
@@ -503,6 +512,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.resolution().await,
             Live::PiKvm(b) => b.resolution().await,
+            Live::Rdp(b) => b.resolution().await,
         }
     }
 
@@ -510,6 +520,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.name().await,
             Live::PiKvm(b) => b.name().await,
+            Live::Rdp(b) => b.name().await,
         }
     }
 
@@ -517,6 +528,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.close().await,
             Live::PiKvm(b) => b.close().await,
+            Live::Rdp(b) => b.close().await,
         }
     }
 }

@@ -228,7 +228,7 @@ fn completions(shell: Shell) -> Result<()> {
 fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
     let console = resolve(config, args)?;
     let view = console.view(args.view)?.clone();
-    run::session(&console, &view, || tui::show(&console, &view))
+    run::session(&console, || tui::show(&console, &view))
 }
 
 fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {

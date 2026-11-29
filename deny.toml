@@ -9,6 +9,11 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
+ignore = [
+    # IronRDP's SSPI tree pins the affected RSA prerelease. Console uses
+    # username/password only and never gives it an RSA private key.
+    { id = "RUSTSEC-2023-0071", reason = "RDP uses password authentication and rustls/ring. Smart-card private-key operations are unreachable. Remove when IronRDP can use a patched rsa." },
+]
 
 [bans]
 # ratatui's dependency tree carries a few duplicate versions; report them

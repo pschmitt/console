@@ -26,3 +26,6 @@ pub mod vnc;
 
 pub use config::{Config, Console, Kind, Target, View, ViewKind};
 pub use endpoint::{Secret, VncEndpoint, VncSource};
+
+#[cfg(feature = "viewer")]
+mod rdp;

@@ -91,6 +91,8 @@ type = "rdp"
 host = "127.0.0.1"
 port = 13389
 username = "operator"
+password_command = "rbw get workstation-rdp"
+# Set tls_fingerprint to the remote certificate's SHA-256 fingerprint for the tunnel.
 start_command = 'ssh -fNM -S ~/.ssh/console-workstation -o BatchMode=yes -o ExitOnForwardFailure=yes -L 127.0.0.1:13389:workstation.example.com:3389 jump.example.com'
 stop_command = 'if ssh -S ~/.ssh/console-workstation -O check jump.example.com; then ssh -S ~/.ssh/console-workstation -O exit jump.example.com; fi'
 ```
@@ -134,10 +136,16 @@ has to resolve to a loopback address (an SSH tunnel, a local proxy) unless
 | --- | --- | --- |
 | `host` | A host name or an IP address | required |
 | `port` | RDP port | `3389` |
-| `username` | Account name | prompted by FreeRDP |
+| `username` | Account name, optionally `DOMAIN\user` | required |
+| `password_file`, `password_command` | Password source | |
+| `tls_fingerprint` | Pin the remote certificate by its SHA-256 fingerprint | |
+| `ca_file` | Extra PEM CA certificates | |
+| `view_only`, `keymap` | Terminal viewer input settings | |
 
-FreeRDP prompts for the password. See [the RDP provider](providers.md#rdp)
-for client requirements and read-only limitations.
+Use either `tls_fingerprint` or `ca_file`. A fingerprint also works when
+an SSH tunnel exposes the server as `127.0.0.1`. Supply credentials using
+a password source or the CLI's `CONSOLE_PASSWORD` environment variable.
+See [the RDP provider](providers.md#rdp).
 
 ### `pikvm`
 

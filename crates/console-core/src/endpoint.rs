@@ -82,6 +82,8 @@ pub struct VncEndpoint {
 pub enum VncSource {
     /// A PiKVM accessed over HTTPS.
     PiKvm(crate::pikvm::Options),
+    /// An RDP desktop accessed over TLS.
+    Rdp(crate::config::RdpEndpoint),
     /// A host and port that speak plain RFB.
     Direct(DirectVnc),
     /// The Nova noVNC console of a server, reached with a fresh single-use
@@ -287,7 +289,7 @@ impl VncEndpoint {
             VncSource::Direct(d) => !d.is_local(),
             VncSource::OpenStack(o) => o.allow_insecure,
             // A private Unix socket, then SSH through the provider's bastion.
-            VncSource::Oci(_) | VncSource::PiKvm(_) => false,
+            VncSource::Oci(_) | VncSource::PiKvm(_) | VncSource::Rdp(_) => false,
         }
     }
 
@@ -296,6 +298,7 @@ impl VncEndpoint {
         match &self.source {
             VncSource::Direct(d) => format!("connecting to {}", d.address()),
             VncSource::OpenStack(_) => "asking OpenStack for a console URL".into(),
+            VncSource::Rdp(rdp) => format!("connecting to the RDP desktop at {}", rdp.host),
             VncSource::PiKvm(p) => format!("connecting to the PiKVM at {}", p.host),
             VncSource::Oci(_) => {
                 "requesting an OCI console connection (this can take a minute)".into()

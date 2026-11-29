@@ -10,12 +10,14 @@ repository.workspace = true
 [features]
 default = ["viewer"]
 # The in-terminal VNC viewer (Kitty graphics) and its ratatui pane.
-viewer = ["dep:ratatui", "dep:zune-jpeg"]
+viewer = ["dep:ironrdp", "dep:ironrdp-tokio", "dep:ratatui", "dep:x509-cert", "dep:zune-jpeg"]
 
 [dependencies]
 anyhow.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
+ironrdp = { workspace = true, optional = true }
+ironrdp-tokio = { workspace = true, optional = true }
 libc.workspace = true
 ratatui = { workspace = true, optional = true }
 serde.workspace = true
@@ -30,8 +32,10 @@ toml.workspace = true
 tracing.workspace = true
 url.workspace = true
 webpki-roots.workspace = true
+x509-cert = { workspace = true, optional = true }
 zeroize.workspace = true
 zune-jpeg = { workspace = true, optional = true }
 
 [dev-dependencies]
+ironrdp = { workspace = true, features = ["acceptor"] }
 rcgen.workspace = true

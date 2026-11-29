@@ -245,21 +245,21 @@ macro_rules! entry_fields {
             port: Some(&[Kind::Vnc, Kind::Rdp]),
             allow_remote: Some(&[Kind::Vnc]),
             url: Some(&[Kind::Pikvm]),
-            tls_fingerprint: Some(&[Kind::Pikvm]),
+            tls_fingerprint: Some(&[Kind::Pikvm, Kind::Rdp]),
             switch_output: Some(&[Kind::Pikvm]),
             switch_input: Some(&[Kind::Pikvm]),
             username: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
-            password_file: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
-            password_command: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
-            view_only: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            password_file: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            password_command: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            view_only: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             quality: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
             compression: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
             resize_remote: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
-            keymap: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            keymap: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             server: Some(&[Kind::Openstack]),
             cloud: Some(&[Kind::Openstack]),
             clouds_file: Some(&[Kind::Openstack]),
-            ca_file: Some(&[Kind::Openstack, Kind::Pikvm]),
+            ca_file: Some(&[Kind::Openstack, Kind::Pikvm, Kind::Rdp]),
             allow_insecure: Some(&[Kind::Openstack]),
             openstack_bin: Some(&[Kind::Openstack]),
             instance: Some(&[Kind::Oci]),
@@ -370,7 +370,7 @@ impl Entry {
         let mut out = Vec::new();
         for view in views {
             let target = match (kind, view) {
-                (Kind::Rdp, _) => Target::Rdp(e.rdp_endpoint()?),
+                (Kind::Rdp, _) => Target::Rdp(e.vnc_endpoint(kind, name, read_only)?),
                 (Kind::Vnc | Kind::Pikvm, _) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
                 (_, ViewKind::Vnc) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
                 (Kind::Openstack, mode) => Target::OpenstackSerial {
@@ -449,10 +449,15 @@ impl Entry {
                 .filter(|n| *n != 0)
                 .context("port must be between 1 and 65535")?,
         };
+        let (fingerprint, ca_file) = tls_settings(
+            self.tls_fingerprint.as_deref(),
+            self.ca_file.as_deref().map(expand),
+        )?;
         Ok(RdpEndpoint {
             host,
             port,
-            username: self.username.clone(),
+            fingerprint,
+            ca_file,
         })
     }
 
@@ -502,7 +507,17 @@ impl Entry {
             }
             Kind::Openstack => VncSource::OpenStack(self.openstack(name)?),
             Kind::Oci => VncSource::Oci(self.oci(name)?),
-            Kind::Command | Kind::Rdp => bail!("this console has no VNC view"),
+            Kind::Rdp => {
+                if self
+                    .username
+                    .as_deref()
+                    .is_none_or(|name| name.trim().is_empty())
+                {
+                    bail!("an RDP console needs a username");
+                }
+                VncSource::Rdp(self.rdp_endpoint()?)
+            }
+            Kind::Command => bail!("a command console has no graphical view"),
         };
         Ok(VncEndpoint {
             source,
@@ -559,25 +574,7 @@ fn pikvm_options(
     };
     let user = user.unwrap_or_else(|| "admin".into());
     plain_name("username", &user)?;
-    let fingerprint = fingerprint
-        .map(|f| {
-            crate::pikvm::parse_fingerprint(&f).context(
-                "tls_fingerprint must be a SHA-256 fingerprint (64 hex digits, colons allowed)",
-            )
-        })
-        .transpose()?;
-    let ca_file = ca_file
-        .map(|v| {
-            let p = PathBuf::from(&v);
-            if v.is_empty() || v.contains('\0') || !p.is_absolute() {
-                bail!("ca_file must be an absolute path");
-            }
-            Ok(p)
-        })
-        .transpose()?;
-    if fingerprint.is_some() && ca_file.is_some() {
-        bail!("set tls_fingerprint or ca_file, not both");
-    }
+    let (fingerprint, ca_file) = tls_settings(fingerprint.as_deref(), ca_file)?;
     let switch = match (switch_output, switch_input) {
         (None, None) => None,
         (Some(output), Some(input)) => {
@@ -597,6 +594,31 @@ fn pikvm_options(
     })
 }
 
+type TlsSettings = (Option<[u8; 32]>, Option<PathBuf>);
+
+fn tls_settings(fingerprint: Option<&str>, ca_file: Option<String>) -> Result<TlsSettings> {
+    let fingerprint = fingerprint
+        .map(|f| {
+            crate::pikvm::parse_fingerprint(f).context(
+                "tls_fingerprint must be a SHA-256 fingerprint (64 hex digits, colons allowed)",
+            )
+        })
+        .transpose()?;
+    let ca_file = ca_file
+        .map(|v| {
+            let p = PathBuf::from(&v);
+            if v.is_empty() || v.contains('\0') || !p.is_absolute() {
+                bail!("ca_file must be an absolute path");
+            }
+            Ok(p)
+        })
+        .transpose()?;
+    if fingerprint.is_some() && ca_file.is_some() {
+        bail!("set tls_fingerprint or ca_file, not both");
+    }
+    Ok((fingerprint, ca_file))
+}
+
 /// A path setting with `~/` expanded (the checks want absolute paths).
 fn expand(path: &str) -> String {
     endpoint::expand_tilde(path).to_string_lossy().into_owned()
@@ -607,7 +629,8 @@ fn expand(path: &str) -> String {
 pub struct RdpEndpoint {
     pub host: String,
     pub port: u16,
-    pub username: Option<String>,
+    pub fingerprint: Option<[u8; 32]>,
+    pub ca_file: Option<PathBuf>,
 }
 
 /// What a view connects to.
@@ -616,7 +639,7 @@ pub enum Target {
     /// A graphical console, shown by the built-in viewer.
     Vnc(VncEndpoint),
     /// A desktop opened by an external RDP client.
-    Rdp(RdpEndpoint),
+    Rdp(VncEndpoint),
     /// The serial console or console log of an OpenStack server.
     OpenstackSerial {
         console: OpenStackConsole,

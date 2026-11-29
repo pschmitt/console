@@ -45,9 +45,6 @@ pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console
     if base.kind == Some(Kind::Pikvm) && args.password.is_some() {
         bail!("a PiKVM needs --password-file or --password-command");
     }
-    if base.kind == Some(Kind::Rdp) && args.password.is_some() {
-        bail!("enter the RDP password at the FreeRDP prompt");
-    }
     let mut base = base;
     // A password given here replaces the configured one, of whatever kind.
     if args.password_file.is_some() || args.password_command.is_some() || args.password.is_some() {
@@ -72,7 +69,7 @@ pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console
         })?;
     if let Some(password) = &args.password {
         for view in &mut console.views {
-            if let Target::Vnc(endpoint) = &mut view.target {
+            if let Target::Vnc(endpoint) | Target::Rdp(endpoint) = &mut view.target {
                 endpoint.password = Some(Secret::Value(Zeroizing::new(password.clone())));
             }
         }
@@ -176,6 +173,29 @@ mod tests {
             target: Some(target.into()),
             ..OpenArgs::default()
         }
+    }
+
+    #[test]
+    fn rdp_uri_resolves_to_the_terminal_viewer() {
+        let console = resolve(
+            &Config::default(),
+            "rdp://operator@[::1]:13389",
+            &OpenArgs {
+                read_only: true,
+                ..OpenArgs::default()
+            },
+        )
+        .unwrap();
+        let view = console.view(Some(ViewKind::Rdp)).unwrap();
+        let Target::Rdp(endpoint) = &view.target else {
+            panic!("expected a terminal RDP view")
+        };
+        let VncSource::Rdp(rdp) = &endpoint.source else {
+            panic!("expected an RDP source")
+        };
+        assert_eq!((rdp.host.as_str(), rdp.port), ("::1", 13389));
+        assert_eq!(endpoint.username.as_deref(), Some("operator"));
+        assert!(endpoint.read_only && endpoint.view_only);
     }
 
     fn vnc(c: &Console) -> &console_core::VncEndpoint {

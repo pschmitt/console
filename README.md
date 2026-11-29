@@ -18,8 +18,8 @@ Every cloud and every lab has its own way to reach a machine's console:
 `openstack console url show`, an OCI console connection plus an SSH tunnel,
 a VNC port behind a jump host, `ipmitool sol activate`. `console` keeps the
 connection details of all of them in one configuration file and opens any
-of them with `console NAME`. VNC and PiKVM use the Kitty graphics protocol
-to draw in your terminal. RDP opens a FreeRDP window.
+of them with `console NAME`. VNC, RDP, and PiKVM use the Kitty graphics
+protocol to draw in your terminal.
 
 ## Features
 
@@ -29,7 +29,7 @@ to draw in your terminal. RDP opens a FreeRDP window.
 - **In-terminal VNC viewer** with keyboard, mouse, remote resizing and
   layout-correct keys for QEMU guests, in kitty, WezTerm, Ghostty and
   Konsole, also inside tmux. See [docs/viewer.md](docs/viewer.md).
-- **RDP** opens a FreeRDP window. See [docs/providers.md](docs/providers.md#rdp).
+- **RDP** shares the terminal viewer with VNC. See [docs/providers.md](docs/providers.md#rdp).
 - **Lifecycle commands** can start and stop equipment or an SSH tunnel. See
   [docs/configuration.md](docs/configuration.md#lifecycle-commands).
 - **OpenStack**: the serial console over the console proxy's WebSocket,
@@ -75,9 +75,12 @@ console web-1                       # serial console (Ctrl+] detaches)
 console web-1 --view vnc            # the graphical console instead
 console --read-only web-1           # watch without typing
 console vnc://127.0.0.1:5901        # an ad-hoc VNC desktop
-console rdp://desktop.example.com  # an ad-hoc RDP desktop
+console rdp://operator@desktop.example.com  # an ad-hoc RDP desktop
 console                             # pick one from a list
 ```
+
+For RDP, supply a password source such as `--password-command', or set
+`CONSOLE_PASSWORD`.
 
 [docs/usage.md](docs/usage.md) has every option and key binding, and
 [examples/config.toml](examples/config.toml) a fuller configuration.
