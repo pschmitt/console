@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Color the terminal console table by provider and highlight read-only and invalid entries.
+
 - Show Nerd Font provider icons in listings, the picker, and supported shell completion menus.
 - Select and open picker rows with the mouse, scroll the list, and click the search field.
 

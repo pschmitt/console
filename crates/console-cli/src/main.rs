@@ -5,6 +5,7 @@ mod icons;
 mod run;
 mod tui;
 
+use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -477,34 +478,51 @@ fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
     let width = rows.iter().map(|(n, _)| n.len()).max().unwrap_or(4).max(4);
     let icons = icons::enabled();
     let type_width = if icons { 11 } else { 9 };
-    println!(
+    let color = std::env::var_os("NO_COLOR").is_none()
+        && (std::env::var_os("FORCE_COLOR").is_some_and(|value| value == "1")
+            || std::io::stdout().is_terminal()
+                && std::env::var_os("TERM").is_none_or(|term| term != "dumb"));
+    let paint = |text: &str, sgr: &str| {
+        if color && !text.is_empty() {
+            format!("\x1b[{sgr}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
+        }
+    };
+    let heading = format!(
         "{:width$}  {:type_width$}  {:16}  DESCRIPTION",
         "NAME", "TYPE", "VIEWS"
     );
+    println!("{}", paint(&heading, "1;36"));
     let mut bad = 0;
     for (name, console) in &rows {
+        let name = paint(&format!("{name:width$}"), "1");
         match console {
             Ok(c) => {
-                let mut views = c
+                let views = c
                     .views
                     .iter()
                     .map(|v| v.kind.as_str())
                     .collect::<Vec<_>>()
                     .join(",");
-                if c.read_only {
-                    views.push_str(" (ro)");
-                }
+                let mode = if c.read_only { " (ro)" } else { "" };
+                let padding = " ".repeat(16usize.saturating_sub(views.len() + mode.len()));
+                let provider = format!("{:type_width$}", icons::label(c.kind, icons));
                 println!(
-                    "{name:width$}  {:type_width$}  {views:16}  {}",
-                    icons::label(c.kind, icons),
+                    "{name}  {}  {}{}{padding}  {}",
+                    paint(&provider, icons::palette(c.kind).1),
+                    paint(&views, "2"),
+                    paint(mode, "33"),
                     c.description.as_deref().unwrap_or("")
                 );
             }
             Err(e) => {
                 bad += 1;
                 println!(
-                    "{name:width$}  {:type_width$}  {:16}  invalid: {e:#}",
-                    "?", "-"
+                    "{name}  {:type_width$}  {:16}  {}",
+                    "?",
+                    "-",
+                    paint(&format!("invalid: {e:#}"), "31")
                 );
             }
         }

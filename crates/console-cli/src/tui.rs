@@ -419,7 +419,7 @@ impl Picker {
                                 crate::icons::label(c.kind, self.icons),
                                 width = if self.icons { 12 } else { 10 }
                             ),
-                            provider_style(c.kind.as_str()),
+                            Style::new().fg(crate::icons::palette(c.kind).0),
                         ),
                         Err(_) => Span::raw(if self.icons {
                             "invalid     "
@@ -533,16 +533,6 @@ fn panel(title: &str, accent: Color) -> Block<'_> {
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(accent))
         .title(title)
-}
-
-fn provider_style(provider: &str) -> Style {
-    Style::new().fg(match provider {
-        "openstack" => Color::LightBlue,
-        "oci" => Color::LightRed,
-        "pikvm" => Color::LightMagenta,
-        "rdp" => Color::LightGreen,
-        _ => Color::Cyan,
-    })
 }
 
 /// The picker: choose a console and open it; back to the list afterwards.

@@ -1,6 +1,7 @@
 use std::env;
 
 use console_core::Kind;
+use ratatui::style::Color;
 
 pub fn enabled() -> bool {
     env::var_os("CONSOLE_ICONS").is_none_or(|value| value != "0")
@@ -23,4 +24,16 @@ pub fn label(kind: Kind, enabled: bool) -> String {
         return kind.as_str().to_owned();
     }
     format!("{} {}", glyph(kind), kind.as_str())
+}
+
+/// Shared provider palette, with its SGR foreground codes for the CLI table.
+pub fn palette(kind: Kind) -> (Color, &'static str) {
+    match kind {
+        Kind::Openstack => (Color::LightBlue, "94"),
+        Kind::Oci => (Color::LightRed, "91"),
+        Kind::Pikvm => (Color::LightMagenta, "95"),
+        Kind::Rdp => (Color::LightGreen, "92"),
+        Kind::Vnc => (Color::Cyan, "36"),
+        Kind::Command => (Color::LightYellow, "93"),
+    }
 }

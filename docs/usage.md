@@ -122,6 +122,9 @@ support display labels. Set `CONSOLE_ICONS=0` or `NO_NERD_FONTS=1` for
 plain labels. `ls --names`, `ls --json`, and inserted completion values
 use plain names.
 
+The `ls` table uses color in a terminal. Set `NO_COLOR=1` for plain text,
+or `FORCE_COLOR=1` to keep the table colors when piping it.
+
 ## Environment
 
 | Variable | |
