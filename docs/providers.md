@@ -88,7 +88,7 @@ it when `console` ends, also when it is killed. OCI allows one console
 connection per instance: by default other connections that are in the way
 are deleted (`close_others = false` waits for them instead).
 
-Needs: the `oci` CLI and its configuration, `ssh`, and an RSA key pair
+Needs: the `oci` CLI and its configuration, `ssh`, and an RSA identity
 (OCI does not take other key types for console connections).
 
 ## `command`

@@ -839,19 +839,25 @@ pub fn open(opts: &VncOptions, cancel: &Cancel) -> Result<VncSession> {
             Ok(())
         }
     };
-    let (key, pubkey) = resolve_identity(opts.oci.identity.as_deref())?;
+    let identity = resolve_identity(&opts.oci)?;
     let cli = OciCli::new(&opts.oci);
     let target = cli.resolve_instance(&opts.oci)?;
     interrupt()?;
 
     // From here on, whatever happens (also to us), the helper deletes the
     // connection that gets created.
-    let mut owner = Supervisor::start(&cli, &target, &pubkey, opts.oci.keep, opts.oci.keep_others)?;
+    let mut owner = Supervisor::start(
+        &cli,
+        &target,
+        &identity.pubkey,
+        opts.oci.keep,
+        opts.oci.keep_others,
+    )?;
     owner.quiet = true;
     let ctx = Establish {
         cli: &cli,
         target: &target,
-        key: &key,
+        key: &identity.key,
         opts,
         cancel,
     };

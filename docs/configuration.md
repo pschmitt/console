@@ -179,12 +179,33 @@ PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd
 | --- | --- | --- |
 | `instance` | Instance display name or OCID | the console's name |
 | `identity` | RSA private key; `IDENTITY.pub` must exist | `~/.ssh/id_rsa` |
+| `identity_command` | Command that prints the public key for an RSA identity in the SSH agent | |
 | `config_file` | `oci --config-file` | `~/.config/oci/config` if there |
 | `cli_rc_file` | `oci --cli-rc-file` | `~/.config/oci/cli_rc` if there |
 | `profile` | `oci --profile` | |
 | `compartment_id` | Compartment for the lookup by name | the CLI's |
 | `keep` | Keep the console connection on exit | `false` |
 | `close_others` | Delete other console connections of the instance when they are in the way | `true` |
+
+Set either `identity` or `identity_command`. For an RSA SSH key
+stored in Bitwarden, point OpenSSH at rbw's SSH agent and select the key
+by item name or UUID. The private key stays with the agent.
+
+```toml
+[consoles.workload]
+type = "oci"
+identity_command = 'rbw get --field public_key --exact -- "OCI console key"'
+```
+
+```sh
+rbw unlock
+export SSH_AUTH_SOCK="$XDG_RUNTIME_DIR/rbw/ssh-agent-socket"
+console workload
+```
+
+SSH hooks inherit the same agent. Password sources can use
+`password_command = 'rbw get --exact -- "RDP login"'`. Use a UUID to
+select an item when several have the same name.
 
 ### `command`
 

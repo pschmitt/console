@@ -233,6 +233,7 @@ pub struct Entry {
     // OCI.
     pub instance: Option<String>,
     pub identity: Option<String>,
+    pub identity_command: Option<String>,
     pub config_file: Option<String>,
     pub cli_rc_file: Option<String>,
     pub profile: Option<String>,
@@ -277,6 +278,7 @@ macro_rules! entry_fields {
             openstack_bin: Some(&[Kind::Openstack]),
             instance: Some(&[Kind::Oci]),
             identity: Some(&[Kind::Oci]),
+            identity_command: Some(&[Kind::Oci]),
             config_file: Some(&[Kind::Oci]),
             cli_rc_file: Some(&[Kind::Oci]),
             profile: Some(&[Kind::Oci]),
@@ -458,6 +460,7 @@ impl Entry {
         OciConsole::from_parameters(OciSettings {
             instance: self.instance.clone().unwrap_or_else(|| name.to_string()),
             identity: self.identity.clone(),
+            identity_command: self.identity_command.clone(),
             config_file: self.config_file.as_deref().map(expand),
             cli_rc_file: self.cli_rc_file.as_deref().map(expand),
             profile: self.profile.clone(),

@@ -135,6 +135,9 @@ fn from_uri(uri: &str, overrides: &mut Entry) -> Result<(String, Entry)> {
     if query.start_command.is_some() || query.stop_command.is_some() {
         bail!("set start_command and stop_command in trusted configuration or with --option");
     }
+    if query.identity_command.is_some() {
+        bail!("set identity_command in trusted configuration or with --option");
+    }
     *overrides = query.with_defaults(overrides);
     Ok((host.to_string(), entry))
 }

@@ -187,6 +187,8 @@ pub struct OciConsole {
     pub instance: String,
     /// RSA private key (`<identity>.pub` must exist); `~/.ssh/id_rsa` when absent.
     pub identity: Option<PathBuf>,
+    /// Command that prints an RSA public key whose private key is in the SSH agent.
+    pub identity_command: Option<String>,
     pub config_file: Option<PathBuf>,
     pub cli_rc_file: Option<PathBuf>,
     pub profile: Option<String>,
@@ -229,6 +231,14 @@ impl OciConsole {
             }
         }
         let identity = path("identity", p.identity, true)?;
+        if let Some(command) = &p.identity_command {
+            if identity.is_some() {
+                bail!("set either identity or identity_command");
+            }
+            if command.trim().is_empty() {
+                bail!("identity_command must not be empty");
+            }
+        }
         if identity
             .as_ref()
             .is_some_and(|i| i.starts_with("/nix/store"))
@@ -237,6 +247,7 @@ impl OciConsole {
         }
         Ok(Self {
             identity,
+            identity_command: p.identity_command,
             config_file: path("config_file", p.config_file, false)?,
             cli_rc_file: path("cli_rc_file", p.cli_rc_file, false)?,
             instance: p.instance,
@@ -253,6 +264,7 @@ impl OciConsole {
             oci: crate::oci::Options {
                 instance: self.instance.clone(),
                 identity: self.identity.clone(),
+                identity_command: self.identity_command.clone(),
                 config_file: self.config_file.clone(),
                 cli_rc_file: self.cli_rc_file.clone(),
                 profile: self.profile.clone(),
@@ -271,6 +283,7 @@ impl OciConsole {
 pub struct OciSettings {
     pub instance: String,
     pub identity: Option<String>,
+    pub identity_command: Option<String>,
     pub config_file: Option<String>,
     pub cli_rc_file: Option<String>,
     pub profile: Option<String>,
@@ -411,6 +424,15 @@ pub fn read_vnc_password(endpoint: &VncEndpoint) -> Result<Option<Zeroizing<Stri
 /// Run a password command and take the first line of what it prints. Its
 /// output never appears in an error; its own errors go to stderr as usual.
 fn run_password_command(command: &str) -> Result<Zeroizing<String>> {
+    run_output_command(command, "password command", true)
+}
+
+/// Read a public key from the vault without writing its private key to disk.
+pub(crate) fn run_identity_command(command: &str) -> Result<Zeroizing<String>> {
+    run_output_command(command, "identity_command", false)
+}
+
+fn run_output_command(command: &str, what: &str, show_stderr: bool) -> Result<Zeroizing<String>> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut child = Command::new("sh")
@@ -418,13 +440,17 @@ fn run_password_command(command: &str) -> Result<Zeroizing<String>> {
         .arg(command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(if show_stderr {
+            Stdio::inherit()
+        } else {
+            Stdio::null()
+        })
         .spawn()
-        .context("cannot run the password command")?;
+        .with_context(|| format!("cannot run the {what}"))?;
     let mut stdout = child
         .stdout
         .take()
-        .context("no output from the password command")?;
+        .with_context(|| format!("no output from the {what}"))?;
     let reader = std::thread::spawn(move || {
         let mut buf = Zeroizing::new(Vec::new());
         let _ = (&mut stdout)
@@ -436,29 +462,29 @@ fn run_password_command(command: &str) -> Result<Zeroizing<String>> {
     let status = loop {
         if let Some(status) = child
             .try_wait()
-            .context("waiting for the password command")?
+            .with_context(|| format!("waiting for the {what}"))?
         {
             break status;
         }
         if std::time::Instant::now() >= end {
             let _ = child.kill();
             let _ = child.wait();
-            bail!("the password command did not finish in time");
+            bail!("the {what} did not finish in time");
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     let buf = reader.join().unwrap_or_default();
     if !status.success() {
-        bail!("the password command failed ({status})");
+        bail!("the {what} failed ({status})");
     }
     if buf.len() as u64 > PASSWORD_FILE_MAX {
-        bail!("the password command printed too much");
+        bail!("the {what} printed too much");
     }
-    let text = std::str::from_utf8(&buf)
-        .map_err(|_| anyhow::anyhow!("the password command did not print text"))?;
+    let text =
+        std::str::from_utf8(&buf).map_err(|_| anyhow::anyhow!("the {what} did not print text"))?;
     let first = text.lines().next().unwrap_or_default();
     if first.is_empty() {
-        bail!("the password command printed nothing");
+        bail!("the {what} printed nothing");
     }
     Ok(Zeroizing::new(first.to_string()))
 }

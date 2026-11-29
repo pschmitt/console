@@ -64,6 +64,8 @@ pub struct Options {
     /// RSA private key; `<identity>.pub` must exist next to it. Default:
     /// `~/.ssh/id_rsa`. A leading `~` is expanded.
     pub identity: Option<PathBuf>,
+    /// Command that prints the public half of an agent-backed RSA key.
+    pub identity_command: Option<String>,
     /// `oci --config-file`
     pub config_file: Option<PathBuf>,
     /// `oci --cli-rc-file`
@@ -1231,10 +1233,47 @@ fn home_dir() -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("HOME is not set: give the identity with an absolute path"))
 }
 
-/// The private key and its `.pub`, checked: both readable, RSA (the only type
-/// console connections accept).
-fn resolve_identity(identity: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
-    let key = match identity {
+/// The SSH identity and the public key uploaded to OCI.
+/// An agent-backed identity keeps a temporary public-key file alive.
+struct ResolvedIdentity {
+    key: PathBuf,
+    pubkey: PathBuf,
+    _public_file: Option<tempfile::NamedTempFile>,
+}
+
+fn resolve_identity(opts: &Options) -> Result<ResolvedIdentity> {
+    if let Some(command) = opts.identity_command.as_deref() {
+        if opts.identity.is_some() {
+            bail!("set either identity or identity_command");
+        }
+        let public = crate::endpoint::run_identity_command(command)?;
+        // Write only the algorithm and base64 blob. A command accidentally
+        // returning a password, a private key or diagnostic is rejected.
+        let mut words = public.split_whitespace();
+        let algorithm = words.next();
+        let blob = words.next().filter(|blob| {
+            blob.starts_with("AAAAB3NzaC1yc2E")
+                && blob
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+        });
+        let Some(blob) = blob.filter(|_| algorithm == Some("ssh-rsa")) else {
+            bail!("identity_command must print an OpenSSH RSA public key");
+        };
+        let mut file = tempfile::Builder::new()
+            .prefix("console-oci-identity-")
+            .suffix(".pub")
+            .tempfile()
+            .context("cannot create a temporary file for the RSA public key")?;
+        use std::io::Write;
+        writeln!(file, "ssh-rsa {blob}")?;
+        return Ok(ResolvedIdentity {
+            key: file.path().to_path_buf(),
+            pubkey: file.path().to_path_buf(),
+            _public_file: Some(file),
+        });
+    }
+    let key = match opts.identity.as_deref() {
         Some(p) => match p.strip_prefix("~") {
             Ok(rest) => home_dir()?.join(rest),
             Err(_) => p.to_path_buf(),
@@ -1266,13 +1305,17 @@ fn resolve_identity(identity: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
             pubkey.display()
         );
     }
-    Ok((key, pubkey))
+    Ok(ResolvedIdentity {
+        key,
+        pubkey,
+        _public_file: None,
+    })
 }
 
 // --------------------------------------------------------------- session
 
 fn session(opts: &Options) -> Result<i32> {
-    let (key, pubkey) = resolve_identity(opts.identity.as_deref())?;
+    let identity = resolve_identity(opts)?;
     let cli = OciCli::new(opts);
 
     let target = cli.resolve_instance(opts)?;
@@ -1282,8 +1325,9 @@ fn session(opts: &Options) -> Result<i32> {
     info("Requesting a console connection · usually under a minute");
     // From here on, whatever happens (also to us), the helper deletes the
     // connection that gets created.
-    let mut owner = Supervisor::start(&cli, &target, &pubkey, opts.keep, opts.keep_others)?;
-    let result = serve(&cli, &mut owner, &target, &key, opts);
+    let mut owner =
+        Supervisor::start(&cli, &target, &identity.pubkey, opts.keep, opts.keep_others)?;
+    let result = serve(&cli, &mut owner, &target, &identity.key, opts);
     let interrupted = matches!(&result, Err(e) if e.downcast_ref::<Interrupted>().is_some());
     owner.finish(interrupted);
     result
@@ -1650,6 +1694,7 @@ esac
         let opts = Options {
             instance: "web".into(),
             identity: Some(dir.path().join("id_rsa")),
+            identity_command: None,
             config_dir: Some(dir.path().join("no-oci-config")),
             oci_bin: Some(dir.path().join("oci")),
             ssh_bin: Some(dir.path().join("ssh")),
@@ -1985,6 +2030,30 @@ esac
         fx.opts.identity = Some(fx.path("nope"));
         assert!(run(&fx.opts).is_err());
         assert!(fx.log().is_empty(), "nothing is contacted without a key");
+    }
+
+    #[test]
+    fn command_identity_creates_only_a_temporary_public_key() {
+        let mut opts = Options {
+            identity_command: Some(
+                "printf '%s\n' 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB fixture'".into(),
+            ),
+            ..Options::default()
+        };
+        let identity = resolve_identity(&opts).unwrap();
+        assert_eq!(identity.key, identity.pubkey);
+        assert_eq!(
+            fs::read_to_string(&identity.pubkey).unwrap(),
+            "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB\n"
+        );
+        let path = identity.pubkey.clone();
+        drop(identity);
+        assert!(!path.exists());
+
+        opts.identity_command = Some("printf '%s\n' fixture-marker".into());
+        let error = resolve_identity(&opts).err().unwrap().to_string();
+        assert!(error.contains("OpenSSH RSA public key"));
+        assert!(!error.contains("fixture-marker"));
     }
 
     /// Raise SIGTERM for this process once READY exists and RUN is still

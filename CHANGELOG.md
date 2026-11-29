@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- OCI console identities can use an SSH agent and a public key command, including rbw.
+
 - Color the terminal console table by provider and highlight read-only and invalid entries.
 
 - Show Nerd Font provider icons in listings, the picker, and supported shell completion menus.
