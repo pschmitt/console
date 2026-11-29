@@ -21,7 +21,9 @@ use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
+};
 
 mod keys;
 mod log;
@@ -415,6 +417,15 @@ enum ClickTarget {
 }
 
 const DEFAULT_HOST_WIDTH: u16 = 24;
+const PICKER_BASE: Color = Color::Rgb(21, 27, 34);
+const PICKER_PANEL: Color = Color::Rgb(29, 38, 47);
+const PICKER_SELECTION: Color = Color::Rgb(40, 61, 75);
+const PICKER_TEXT: Color = Color::Rgb(226, 233, 238);
+const PICKER_MUTED: Color = Color::Rgb(157, 176, 190);
+const PICKER_BORDER: Color = Color::Rgb(84, 108, 123);
+const PICKER_FOCUS: Color = Color::Rgb(119, 207, 209);
+const PICKER_MINT: Color = Color::Rgb(172, 226, 200);
+const PICKER_GOLD: Color = Color::Rgb(242, 202, 136);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SplitAxis {
@@ -694,8 +705,8 @@ impl Picker {
             .chain(views.into_iter().filter(|_| !self.filtering))
         {
             let pair = Line::from(vec![
-                Span::raw(key).cyan().bold(),
-                Span::raw(format!(" {label}")).dim(),
+                Span::raw(key).fg(PICKER_GOLD).bg(PICKER_SELECTION).bold(),
+                Span::raw(format!(" {label}")).fg(PICKER_MUTED),
             ]);
             if key.is_empty() || pair.width() > width {
                 continue;
@@ -717,6 +728,10 @@ impl Picker {
 
     fn draw(&mut self, f: &mut ratatui::Frame, keys: &Keys) {
         let body = f.area();
+        f.render_widget(
+            Block::new().style(Style::new().fg(PICKER_TEXT).bg(PICKER_BASE)),
+            body,
+        );
         let visible = self.visible();
         self.list_area = Rect::default();
         self.view_area = Rect::default();
@@ -769,14 +784,19 @@ impl Picker {
             (body, None, Borders::NONE)
         };
         let host_area = if host_area.height >= 3 {
+            let accent = if self.focused_view.is_none() {
+                PICKER_FOCUS
+            } else {
+                PICKER_BORDER
+            };
             let frame = Block::new()
                 .borders(Borders::TOP)
-                .title(" Hosts ")
-                .border_style(Style::new().fg(if self.focused_view.is_none() {
-                    Color::Cyan
-                } else {
-                    Color::DarkGray
-                }));
+                .style(Style::new().bg(PICKER_PANEL))
+                .title(Line::from(vec![
+                    Span::raw(" Hosts ").fg(PICKER_TEXT).bold(),
+                    Span::raw(format!("{}/{} ", visible.len(), self.rows.len())).fg(PICKER_MINT),
+                ]))
+                .border_style(Style::new().fg(accent));
             let inner = frame.inner(host_area);
             f.render_widget(frame, host_area);
             inner
@@ -792,7 +812,12 @@ impl Picker {
         let filter = if filter_box.height == 2 {
             let separator = Block::new()
                 .borders(Borders::TOP)
-                .border_style(Style::new().fg(Color::DarkGray));
+                .style(Style::new().bg(PICKER_BASE))
+                .border_style(Style::new().fg(if self.filtering {
+                    PICKER_FOCUS
+                } else {
+                    PICKER_BORDER
+                }));
             let input = separator.inner(filter_box);
             f.render_widget(separator, filter_box);
             input
@@ -805,7 +830,7 @@ impl Picker {
                 .chain(keys.help())
                 .map(|(name, bindings)| {
                     Line::from(vec![
-                        Span::raw(format!("{:16}", name.replace('_', " "))).cyan(),
+                        Span::raw(format!("{:16}", name.replace('_', " "))).fg(PICKER_FOCUS),
                         Span::raw(bindings),
                     ])
                 })
@@ -834,7 +859,7 @@ impl Picker {
                     } else {
                         "  "
                     })
-                    .highlight_style(Style::new().bg(Color::Rgb(31, 48, 65)).bold());
+                    .highlight_style(Style::new().bg(PICKER_SELECTION).bold());
                 f.render_stateful_widget(list, list_area, &mut self.state);
             }
             if let Some(area) = details {
@@ -842,15 +867,19 @@ impl Picker {
                 let accent = if row.is_some_and(|row| row.console.is_err()) {
                     Color::Red
                 } else if self.focused_view.is_some() {
-                    Color::Cyan
+                    PICKER_FOCUS
                 } else {
-                    Color::DarkGray
+                    PICKER_BORDER
                 };
                 let mut divider = Block::new()
                     .borders(separator)
+                    .border_type(BorderType::Rounded)
+                    .style(Style::new().bg(PICKER_PANEL))
                     .border_style(Style::new().fg(accent));
                 if area.height >= 3 {
-                    divider = divider.borders(separator | Borders::TOP).title(" Details ");
+                    divider = divider
+                        .borders(separator | Borders::TOP)
+                        .title(Span::raw(" Details ").fg(PICKER_TEXT).bold());
                 }
                 let inner = divider.inner(area);
                 f.render_widget(divider, area);
@@ -874,7 +903,7 @@ impl Picker {
                                 Constraint::Min(0),
                             ])
                             .areas(inner);
-                            let name = Span::raw(row.name.as_str()).bold().fg(Color::Cyan);
+                            let name = Span::raw(row.name.as_str()).bold().fg(PICKER_MINT);
                             let provider_colour = crate::icons::palette(c.kind).0;
                             let mut provider = Vec::new();
                             if self.icons {
@@ -884,7 +913,7 @@ impl Picker {
                                 provider.push(Span::raw(" "));
                             }
                             provider.push(Span::raw(c.kind.as_str()));
-                            let mut summary = vec![Span::raw("Host   ").dim(), name];
+                            let mut summary = vec![Span::raw("Host   ").fg(PICKER_MUTED), name];
                             let mut metadata = Vec::new();
                             if heading < 2 {
                                 summary.push(Span::raw("   "));
@@ -892,19 +921,19 @@ impl Picker {
                                 metadata.push(Line::from(summary));
                             } else {
                                 metadata.push(Line::from(summary));
-                                provider.insert(0, Span::raw("Type   ").dim());
+                                provider.insert(0, Span::raw("Type   ").fg(PICKER_MUTED));
                                 metadata.push(Line::from(provider));
                             }
                             if let Some(description) = &c.description {
                                 metadata.push(Line::from(vec![
-                                    Span::raw("Note   ").dim(),
+                                    Span::raw("Note   ").fg(PICKER_MUTED),
                                     Span::raw(description.as_str()),
                                 ]));
                             }
                             f.render_widget(Paragraph::new(metadata), header);
                             if section_height > 0 {
                                 f.render_widget(
-                                    Line::from("Connections").bold(),
+                                    Line::from("Connections").fg(PICKER_FOCUS).bold(),
                                     Rect {
                                         y: section.y + section_gap,
                                         height: section_height,
@@ -923,16 +952,16 @@ impl Picker {
                                 .skip(self.view_offset)
                                 .map(|(i, view)| {
                                     let line = Line::from(vec![
-                                        Span::raw("  • ").cyan(),
+                                        Span::raw("  • ").fg(PICKER_MINT),
                                         Span::raw(connection_label(c.kind, view.kind)),
                                         if i == 0 && c.views.len() > 1 {
-                                            Span::raw("  (default)").dim()
+                                            Span::raw("  (default)").fg(PICKER_GOLD)
                                         } else {
                                             Span::raw("")
                                         },
                                     ]);
                                     if self.focused_view == Some(i) {
-                                        line.style(Style::new().bg(Color::Rgb(31, 48, 65)).bold())
+                                        line.style(Style::new().bg(PICKER_SELECTION).bold())
                                     } else {
                                         line
                                     }
@@ -942,8 +971,8 @@ impl Picker {
                             if c.read_only {
                                 f.render_widget(
                                     Line::from(vec![
-                                        Span::raw("Access ").dim(),
-                                        Span::raw("read-only").yellow(),
+                                        Span::raw("Access ").fg(PICKER_MUTED),
+                                        Span::raw("read-only").fg(PICKER_GOLD),
                                     ]),
                                     footer,
                                 );
@@ -972,7 +1001,7 @@ impl Picker {
                 }
             }
         }
-        f.render_widget(Line::from(self.status.as_str()).yellow(), status);
+        f.render_widget(Line::from(self.status.as_str()).fg(PICKER_GOLD), status);
         let tail = self
             .filter
             .chars()
@@ -985,9 +1014,9 @@ impl Picker {
         f.render_widget(
             Line::from(vec![
                 if self.filtering {
-                    Span::raw("❯ ").cyan()
+                    Span::raw("❯ ").fg(PICKER_MINT).bold()
                 } else {
-                    Span::raw("❯ ").dim()
+                    Span::raw("❯ ").fg(PICKER_MUTED)
                 },
                 Span::raw(tail),
                 Span::raw(if self.filtering { "▏" } else { "" }),
@@ -1509,7 +1538,7 @@ host = "10.9.9.9"
                     ))
                     .unwrap();
                 assert_eq!(name.symbol(), "l");
-                assert_eq!(name.fg, Color::Reset);
+                assert_eq!(name.fg, PICKER_TEXT);
                 let cells = &buffer.content;
                 let icon = cells
                     .iter()
@@ -1521,7 +1550,7 @@ host = "10.9.9.9"
                     .windows(3)
                     .find(|cells| cells.iter().map(|cell| cell.symbol()).eq(["v", "n", "c"]))
                     .unwrap();
-                assert!(label.iter().all(|cell| cell.fg == Color::Reset));
+                assert!(label.iter().all(|cell| cell.fg == PICKER_TEXT));
             }
         }
     }

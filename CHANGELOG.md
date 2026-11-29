@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give the picker a slate and teal palette, with a host count and styled shortcut keys.
+
 - Show picker shortcuts at the bottom of Details when space permits.
 
 - Show colored provider icons before hostnames in the picker.
