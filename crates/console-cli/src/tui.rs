@@ -385,6 +385,8 @@ enum ClickTarget {
     View { host: usize, view: usize },
 }
 
+const DEFAULT_HOST_WIDTH: u16 = 24;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SplitAxis {
     Columns,
@@ -640,7 +642,7 @@ impl Picker {
         let (host_area, details, separator) = if side {
             let width = self
                 .list_width
-                .unwrap_or(self.host_width)
+                .unwrap_or(self.host_width.max(DEFAULT_HOST_WIDTH))
                 .clamp(8, body.width - 12);
             let [list, detail] =
                 Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(body);
@@ -1408,7 +1410,7 @@ host = "10.9.9.9"
             assert!(!picker.list_area.is_empty() && !picker.view_area.is_empty());
             if side {
                 assert!(picker.view_area.x >= picker.list_area.right());
-                assert_eq!(picker.list_area.width, picker.host_width.max(8));
+                assert_eq!(picker.list_area.width, 24);
                 assert_eq!(picker.filter_area.right(), picker.list_area.right());
                 assert_eq!(picker.filter_area.bottom(), height);
                 assert!(picker.filter_area.right() <= picker.view_area.x);

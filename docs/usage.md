@@ -126,7 +126,8 @@ that do not check out marked as invalid.
 Click a host or view to select it. Double-click a host to open its default
 view or double-click a view to open it directly. The picker puts the panels side by
 side in short terminals and lets Tab switch panels when only one fits.
-The host list fits its names by default. Drag the divider to resize the panes.
+The host list starts at 24 columns when space permits and grows to fit
+longer names. Drag the divider to resize the panes.
 The selected-console pane shows the
 provider type. The filter field starts focused and narrows the list as you
 type. Use the arrow keys and Enter to open a match. Esc clears the filter.

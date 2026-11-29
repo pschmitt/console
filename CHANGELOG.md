@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Open a one-off connection from the picker with Ctrl+N.
-- Size the host list to its names by default and give the remaining width to the details pane.
+- Give the host list and filter at least 24 columns by default when space permits.
 
 - Add `--vnc` as shorthand for `--view vnc`.
 - Use Shift+Alt+Q to quit the picker or any console view.
