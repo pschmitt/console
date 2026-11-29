@@ -572,6 +572,9 @@ fn pikvm_options(
         Some(url::Host::Ipv6(ip)) => ip.to_string(),
         None => bail!("url has no host"),
     };
+    if !endpoint::valid_host(host.strip_suffix('.').unwrap_or(&host)) {
+        bail!("url must name a valid PiKVM host");
+    }
     let user = user.unwrap_or_else(|| "admin".into());
     plain_name("username", &user)?;
     let (fingerprint, ca_file) = tls_settings(fingerprint.as_deref(), ca_file)?;
@@ -1034,6 +1037,7 @@ switch_input = "server0_led"
         assert!(matches!(vnc(&c).password, Some(Secret::Command(_))));
         for entry in [
             valid.replace("https://", "http://"),
+            valid.replace("kvm.example.com", "${unexpanded.host}"),
             valid.replace("https://", "https://operator:fixture@"),
             valid.replace("password_command", "description"),
             valid.replace("switch_input", "description"),
