@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Show the key bindings shortcut at the bottom of the picker’s Details pane when space permits.
+- Show picker shortcuts at the bottom of Details when space permits.
 
 - Show colored provider icons before hostnames in the picker.
 - Label PiKVM’s graphical connection KVM in the picker.

@@ -671,6 +671,50 @@ impl Picker {
         None
     }
 
+    fn draw_shortcuts(&self, f: &mut ratatui::Frame, keys: &Keys, area: Rect) {
+        if area.is_empty() {
+            return;
+        }
+        let hints = [
+            (keys.hint(Action::Help), "keys"),
+            (keys.hint(Action::Open), "open"),
+            ("Tab", "panes"),
+            (keys.hint(Action::NewConnection), "new"),
+            (keys.hint(Action::Filter), "filter"),
+            (keys.hint(Action::Quit), "exit"),
+        ];
+        let views = [
+            (keys.hint(Action::Graphical), "graphical"),
+            (keys.hint(Action::Text), "text"),
+        ];
+        let mut lines = vec![Line::default()];
+        let width = usize::from(area.width);
+        for (key, label) in hints
+            .into_iter()
+            .chain(views.into_iter().filter(|_| !self.filtering))
+        {
+            let pair = Line::from(vec![
+                Span::raw(key).cyan().bold(),
+                Span::raw(format!(" {label}")).dim(),
+            ]);
+            if key.is_empty() || pair.width() > width {
+                continue;
+            }
+            let line = lines.last_mut().unwrap();
+            if line.spans.is_empty() {
+                *line = pair;
+            } else if line.width() + 3 + pair.width() <= width {
+                line.spans.push(Span::raw("   "));
+                line.spans.extend(pair.spans);
+            } else if lines.len() < usize::from(area.height.min(2)) {
+                lines.push(pair);
+            }
+        }
+        let height = lines.len() as u16;
+        let footer = Rect::new(area.x, area.bottom() - height, area.width, height);
+        f.render_widget(Paragraph::new(lines), footer);
+    }
+
     fn draw(&mut self, f: &mut ratatui::Frame, keys: &Keys) {
         let body = f.area();
         let visible = self.visible();
@@ -904,15 +948,17 @@ impl Picker {
                                     footer,
                                 );
                             }
-                            if footer.height > u16::from(c.read_only) {
-                                f.render_widget(
-                                    Line::from(vec![
-                                        Span::raw("?").cyan(),
-                                        Span::raw("  Key bindings").dim(),
-                                    ]),
-                                    Rect::new(footer.x, footer.bottom() - 1, footer.width, 1),
-                                );
-                            }
+                            let access_row = u16::from(c.read_only && !footer.is_empty());
+                            self.draw_shortcuts(
+                                f,
+                                keys,
+                                Rect::new(
+                                    footer.x,
+                                    footer.y + access_row,
+                                    footer.width,
+                                    footer.height - access_row,
+                                ),
+                            );
                         }
                         Err(error) => f.render_widget(
                             Paragraph::new(vec![
@@ -1560,9 +1606,10 @@ host = "10.9.9.9"
             let mut terminal = ratatui::Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
             assert!(!picker.list_area.is_empty() && !picker.view_area.is_empty());
-            assert_eq!(
-                terminal.backend().buffer()[(picker.view_area.x, height - 1)].symbol(),
-                "?"
+            let buffer = terminal.backend().buffer();
+            assert!(
+                (height - 2..height).any(|y| buffer[(picker.view_area.x, y)].symbol() == "?"
+                    && buffer[(picker.view_area.x + 9, y)].symbol() == "e")
             );
             if side {
                 assert!(picker.view_area.x >= picker.list_area.right());
