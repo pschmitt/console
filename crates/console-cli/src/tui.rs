@@ -21,7 +21,7 @@ use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 
 mod keys;
 mod log;
@@ -379,16 +379,33 @@ enum OpenView {
     View(usize),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SplitAxis {
+    Columns,
+    Rows,
+}
+
+#[derive(Clone, Copy)]
+struct Divider {
+    axis: SplitAxis,
+    area: Rect,
+    hit: Rect,
+}
+
 struct Picker {
     rows: Vec<Row>,
     filter: String,
-    filtering: bool,
+    filter_before: Option<String>,
     state: ListState,
     status: String,
     help: bool,
+    help_scroll: u16,
     read_only: bool,
     icons: bool,
-    search_area: Rect,
+    divider: Option<Divider>,
+    dragging: Option<SplitAxis>,
+    list_width: Option<u16>,
+    detail_height: Option<u16>,
     list_area: Rect,
     view_area: Rect,
     view_offset: usize,
@@ -417,13 +434,17 @@ impl Picker {
         Self {
             rows,
             filter: String::new(),
-            filtering: false,
+            filter_before: None,
             state,
             status,
             help: false,
+            help_scroll: 0,
             read_only,
             icons: crate::icons::enabled(),
-            search_area: Rect::default(),
+            divider: None,
+            dragging: None,
+            list_width: None,
+            detail_height: None,
             list_area: Rect::default(),
             view_area: Rect::default(),
             view_offset: 0,
@@ -478,7 +499,6 @@ impl Picker {
     }
 
     fn toggle_focus(&mut self) {
-        self.filtering = false;
         self.focused_view = (self.focused_view.is_none()
             && self
                 .selected()
@@ -493,23 +513,41 @@ impl Picker {
     /// A double click activates a row. All other mouse gestures stay in the picker.
     fn mouse(&mut self, event: MouseEvent) -> Option<OpenView> {
         let point = Position::new(event.column, event.row);
+        if self.filter_before.is_some() {
+            return None;
+        }
         if self.help {
             if event.kind == MouseEventKind::Down(MouseButton::Left) {
                 self.help = false;
             }
             return None;
         }
-        if self.search_area.contains(point) && event.kind == MouseEventKind::Down(MouseButton::Left)
-        {
-            self.last_click = None;
-            self.focused_view = None;
-            self.filtering = true;
-            self.status.clear();
+        if event.kind == MouseEventKind::Up(MouseButton::Left) && self.dragging.take().is_some() {
             return None;
+        }
+        if let Some(divider) = self.divider {
+            if event.kind == MouseEventKind::Down(MouseButton::Left) && divider.hit.contains(point)
+            {
+                self.dragging = Some(divider.axis);
+                self.last_click = None;
+                return None;
+            }
+            if event.kind == MouseEventKind::Drag(MouseButton::Left)
+                && self.dragging == Some(divider.axis)
+            {
+                match divider.axis {
+                    SplitAxis::Columns => {
+                        self.list_width = Some(point.x.saturating_sub(divider.area.x))
+                    }
+                    SplitAxis::Rows => {
+                        self.detail_height = Some(divider.area.bottom().saturating_sub(point.y))
+                    }
+                }
+                return None;
+            }
         }
         if self.view_area.contains(point) && event.kind == MouseEventKind::Down(MouseButton::Left) {
             let index = self.view_offset + usize::from(point.y - self.view_area.y);
-            self.filtering = false;
             self.last_click = None;
             self.focused_view = Some(index);
             return Some(OpenView::View(index));
@@ -538,7 +576,6 @@ impl Picker {
                     self.last_click = None;
                     return None;
                 };
-                self.filtering = false;
                 self.focused_view = None;
                 self.state.select(Some(row));
                 let now = Instant::now();
@@ -559,7 +596,7 @@ impl Picker {
     fn draw(&mut self, f: &mut ratatui::Frame, keys: &Keys) {
         let area = f.area();
         let chrome = u16::from(area.height >= 3);
-        let footer = chrome + u16::from(!self.status.is_empty() && area.height >= 8);
+        let footer = u16::from(!self.status.is_empty() && area.height >= 4);
         let [header, body, status] = Layout::vertical([
             Constraint::Length(chrome),
             Constraint::Min(0),
@@ -570,24 +607,18 @@ impl Picker {
         self.list_area = Rect::default();
         self.view_area = Rect::default();
         self.view_offset = 0;
-        self.search_area = header;
-        let search = if self.filtering {
-            format!("  / {}▏", self.filter)
-        } else if self.filter.is_empty() {
-            "  / search".into()
-        } else {
-            format!("  / {}", self.filter)
-        };
+        self.divider = None;
         f.render_widget(
             Line::from(vec![
                 Span::raw(" Console").bold().cyan(),
                 Span::raw(format!(" {}/{}", visible.len(), self.rows.len())).dim(),
                 Span::raw(if self.read_only { "  read-only" } else { "" }).yellow(),
-                Span::raw(search).style(if self.filtering {
-                    Style::new().bold()
+                Span::raw(if self.filter_before.is_none() && !self.filter.is_empty() {
+                    format!("  Filter: {}", self.filter)
                 } else {
-                    Style::new().dim()
-                }),
+                    String::new()
+                })
+                .dim(),
             ]),
             header,
         );
@@ -598,18 +629,38 @@ impl Picker {
         let (list_area, details, separator) = if selected.is_none() {
             (body, None, Borders::NONE)
         } else if side {
+            let width = self
+                .list_width
+                .unwrap_or(body.width.saturating_mul(3) / 5)
+                .clamp(12, body.width - 12);
             let [list, detail] =
-                Layout::horizontal([Constraint::Fill(3), Constraint::Fill(2)]).areas(body);
+                Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(body);
+            self.divider = Some(Divider {
+                axis: SplitAxis::Columns,
+                area: body,
+                hit: Rect { width: 1, ..detail },
+            });
             (list, Some(detail), Borders::LEFT)
         } else if stacked {
-            let detail_height = selected
+            let preferred = selected
                 .and_then(|i| self.rows[i].console.as_ref().ok())
                 .map_or(4, |c| {
                     2 + c.views.len() as u16 + u16::from(c.description.is_some())
                 });
+            let height = self
+                .detail_height
+                .unwrap_or(preferred)
+                .clamp(3, body.height - 3);
             let [list, detail] =
-                Layout::vertical([Constraint::Min(3), Constraint::Length(detail_height)])
-                    .areas(body);
+                Layout::vertical([Constraint::Min(3), Constraint::Length(height)]).areas(body);
+            self.divider = Some(Divider {
+                axis: SplitAxis::Rows,
+                area: body,
+                hit: Rect {
+                    height: 1,
+                    ..detail
+                },
+            });
             (list, Some(detail), Borders::TOP)
         } else if self.focused_view.is_some() {
             (Rect::default(), Some(body), Borders::NONE)
@@ -617,8 +668,8 @@ impl Picker {
             (body, None, Borders::NONE)
         };
         if self.help {
-            let rows = keys
-                .help()
+            let rows = std::iter::once(("switch panes", "Tab, Shift+Tab".to_string()))
+                .chain(keys.help())
                 .map(|(name, bindings)| {
                     Line::from(vec![
                         Span::raw(format!("{:16}", name.replace('_', " "))).cyan(),
@@ -626,32 +677,18 @@ impl Picker {
                     ])
                 })
                 .collect::<Vec<_>>();
-            f.render_widget(Paragraph::new(rows), body);
+            self.help_scroll = self
+                .help_scroll
+                .min((rows.len() as u16).saturating_sub(body.height));
+            f.render_widget(Paragraph::new(rows).scroll((self.help_scroll, 0)), body);
         } else {
             let items = visible
                 .iter()
                 .map(|&i| {
                     let row = &self.rows[i];
                     let mut spans = Vec::new();
-                    let wide = list_area.width >= 30;
-                    let width = if self.icons { 12 } else { 10 };
-                    match &row.console {
-                        Ok(c) => {
-                            if self.icons {
-                                spans.push(
-                                    Span::raw(crate::icons::glyph(c.kind))
-                                        .fg(crate::icons::palette(c.kind).0),
-                                );
-                                spans.push(Span::raw(" "));
-                            }
-                            if wide {
-                                spans.push(Span::raw(format!("{:10}", c.kind.as_str())));
-                            }
-                        }
-                        Err(_) if wide => {
-                            spans.push(Span::raw(format!("{:width$}", "invalid")).red())
-                        }
-                        Err(_) => spans.push(Span::raw("! ").red()),
+                    if row.console.is_err() {
+                        spans.push(Span::raw("! ").red());
                     }
                     spans.push(Span::raw(row.name.as_str()).bold());
                     ListItem::new(Line::from(spans))
@@ -697,17 +734,29 @@ impl Picker {
                             Constraint::Min(0),
                         ])
                         .areas(inner);
-                        let heading = [
-                            Line::from(row.name.as_str()).bold().fg(
+                        let mut title = vec![
+                            Span::raw(row.name.as_str()).bold().fg(
                                 if self.focused_view.is_some() {
                                     Color::Cyan
                                 } else {
                                     Color::Reset
                                 },
                             ),
+                            Span::raw("   "),
+                        ];
+                        if self.icons {
+                            title.push(
+                                Span::raw(crate::icons::glyph(c.kind))
+                                    .fg(crate::icons::palette(c.kind).0),
+                            );
+                            title.push(Span::raw(" "));
+                        }
+                        title.push(Span::raw(c.kind.as_str()).dim());
+                        let heading = vec![
+                            Line::from(title),
                             Line::from(c.description.as_deref().unwrap_or_default()).dim(),
                         ];
-                        f.render_widget(Paragraph::new(heading.to_vec()), header);
+                        f.render_widget(Paragraph::new(heading), header);
                         self.view_area = views;
                         self.view_offset = self.focused_view.map_or(0, |index| {
                             (index + 1).saturating_sub(usize::from(views.height))
@@ -753,41 +802,39 @@ impl Picker {
                 }
             }
         }
-        let shortcuts = [
-            (Action::Open, "open"),
-            (Action::Graphical, "graphical"),
-            (Action::Text, "text"),
-            (Action::Filter, "filter"),
-            (Action::Help, "keys"),
-            (Action::Quit, "exit"),
-        ];
-        let hints = if self.filtering {
-            Line::from("Enter apply  ·  Esc clear").dim()
-        } else {
-            Line::from(
-                [Span::raw("Tab").cyan().bold(), Span::raw(" panes   ").dim()]
-                    .into_iter()
-                    .chain(
-                        shortcuts
-                            .into_iter()
-                            .filter_map(|(action, label)| {
-                                let key = keys.hint(action);
-                                (!key.is_empty()).then(|| {
-                                    [
-                                        Span::raw(key).cyan().bold(),
-                                        Span::raw(format!(" {label}   ")).dim(),
-                                    ]
-                                })
-                            })
-                            .flatten(),
-                    )
-                    .collect::<Vec<_>>(),
-            )
-        };
-        f.render_widget(
-            Paragraph::new(vec![hints, Line::from(self.status.as_str()).yellow()]),
-            status,
-        );
+        f.render_widget(Line::from(self.status.as_str()).yellow(), status);
+        if self.filter_before.is_some() && !area.is_empty() {
+            let width = area.width.min(50);
+            let height = area.height.min(3);
+            let dialog = Rect::new(
+                area.x + (area.width - width) / 2,
+                area.y + (area.height - height) / 2,
+                width,
+                height,
+            );
+            f.render_widget(Clear, dialog);
+            let border = Block::bordered()
+                .title(" Search ")
+                .border_style(Style::new().fg(Color::Cyan));
+            let input = if height == 3 {
+                border.inner(dialog)
+            } else {
+                dialog
+            };
+            if height == 3 {
+                f.render_widget(border, dialog);
+            }
+            let tail = self
+                .filter
+                .chars()
+                .rev()
+                .take(usize::from(input.width.saturating_sub(1)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<String>();
+            f.render_widget(Line::from(format!("{tail}▏")), input);
+        }
     }
 }
 
@@ -810,19 +857,26 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     break;
                 }
                 if picker.help {
-                    picker.help = false;
-                    continue;
-                }
-                if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
-                    picker.toggle_focus();
-                    continue;
-                }
-                if picker.filtering {
                     match k.code {
-                        KeyCode::Enter => picker.filtering = false,
+                        KeyCode::Up => picker.help_scroll = picker.help_scroll.saturating_sub(1),
+                        KeyCode::Down => picker.help_scroll = picker.help_scroll.saturating_add(1),
+                        KeyCode::PageUp => {
+                            picker.help_scroll = picker.help_scroll.saturating_sub(8)
+                        }
+                        KeyCode::PageDown => {
+                            picker.help_scroll = picker.help_scroll.saturating_add(8)
+                        }
+                        _ => picker.help = false,
+                    }
+                    continue;
+                }
+                if picker.filter_before.is_some() {
+                    match k.code {
+                        KeyCode::Enter => {
+                            picker.filter_before = None;
+                        }
                         KeyCode::Esc => {
-                            picker.filtering = false;
-                            picker.filter.clear();
+                            picker.filter = picker.filter_before.take().unwrap_or_default();
                         }
                         KeyCode::Backspace => {
                             picker.filter.pop();
@@ -841,6 +895,10 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                         .select((!picker.visible().is_empty()).then_some(0));
                     continue;
                 }
+                if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
+                    picker.toggle_focus();
+                    continue;
+                }
                 if keys.is(Action::Back, k) {
                     break;
                 } else if keys.is(Action::Down, k) {
@@ -857,11 +915,12 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     continue;
                 } else if keys.is(Action::Filter, k) {
                     picker.focused_view = None;
-                    picker.filtering = true;
+                    picker.filter_before = Some(picker.filter.clone());
                     picker.status.clear();
                     continue;
                 } else if keys.is(Action::Help, k) {
                     picker.focused_view = None;
+                    picker.help_scroll = 0;
                     picker.help = true;
                     continue;
                 } else if keys.is(Action::Open, k) {
@@ -1074,6 +1133,7 @@ host = "10.9.9.9"
                 .collect::<String>();
             if w >= 65 {
                 assert!(rendered.contains("the lab desktop"), "{rendered}");
+                assert!(!rendered.contains("openstack"), "{rendered}");
             }
         }
     }
@@ -1159,6 +1219,54 @@ host = "10.9.9.9"
         assert!(picker.list_area.is_empty());
         assert!(!picker.view_area.is_empty());
         assert_eq!(picker.open_focused(), OpenView::View(0));
+    }
+
+    #[test]
+    fn mouse_drag_resizes_both_picker_layouts_without_activating_a_view() {
+        use ratatui::backend::TestBackend;
+        let keys = Keys::new(&Default::default()).unwrap();
+        for height in [9, 25] {
+            let mut picker = Picker::new(&config(), false);
+            picker.step(2);
+            let mut terminal = ratatui::Terminal::new(TestBackend::new(50, height)).unwrap();
+            terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
+            let divider = picker.divider.unwrap();
+            let start = MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: divider.hit.x,
+                row: divider.hit.y,
+                modifiers: KeyModifiers::NONE,
+            };
+            let moved = match divider.axis {
+                SplitAxis::Columns => MouseEvent {
+                    column: start.column - 5,
+                    ..start
+                },
+                SplitAxis::Rows => MouseEvent {
+                    row: start.row - 2,
+                    ..start
+                },
+            };
+            assert_eq!(picker.mouse(start), None);
+            assert_eq!(
+                picker.mouse(MouseEvent {
+                    kind: MouseEventKind::Drag(MouseButton::Left),
+                    ..moved
+                }),
+                None
+            );
+            terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
+            let after = picker.divider.unwrap();
+            assert_eq!((after.hit.x, after.hit.y), (moved.column, moved.row));
+            assert_eq!(
+                picker.mouse(MouseEvent {
+                    kind: MouseEventKind::Up(MouseButton::Left),
+                    ..moved
+                }),
+                None
+            );
+            assert_eq!(picker.dragging, None);
+        }
     }
 
     #[test]

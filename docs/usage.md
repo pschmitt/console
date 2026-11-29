@@ -117,7 +117,7 @@ that do not check out marked as invalid.
 | `↑`, `↓`, then `Enter` in the views pane | Select and open a specific view |
 | `v` | Open its graphical view |
 | `s` | Open its text view |
-| `/` | Filter by name or description (`Enter` keeps it, `Esc` clears it) |
+| `/` | Open the search dialog (`Enter` applies the filter, `Esc` cancels) |
 | `q`, `Esc`, `Ctrl+C` | Quit |
 | `Shift+Alt+Q` | Quit Console from the picker or a console view |
 | `?` | Show the current key bindings |
@@ -125,7 +125,8 @@ that do not check out marked as invalid.
 Click a host to select it, double-click it to open its default view, or click
 a view in the views pane to open that view. The picker puts the panels side by
 side in short terminals and lets Tab switch panels when only one fits.
-Click the search field to start filtering.
+Drag the divider to resize the panes. The selected-console pane shows the
+provider type. Press `?` to see the key guide.
 
 OCI serial and OpenStack log views stay inside the picker terminal.
 `console tui --read-only` opens consoles that support read-only mode.
