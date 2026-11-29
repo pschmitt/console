@@ -382,7 +382,7 @@ fn completions(shell: Shell) -> Result<()> {
                 out,
                 r#"{{
             local -a matches labels plain
-            local value desc icon provider
+            local value="" desc="" icon="" provider="" result=1
             for completion in "${{other[@]}}"; do
                 value="${{completion%%:*}}"
                 desc="${{completion#*:}}"
@@ -399,8 +399,13 @@ fn completions(shell: Shell) -> Result<()> {
                     plain+=("$completion")
                 fi
             done
-            (( ${{#matches}} )) && compadd -d labels -a matches
-            (( ${{#plain}} )) && _describe -V 'values' plain
+            if (( ${{#matches}} )); then
+                compadd -d labels -a matches && result=0
+            fi
+            if (( ${{#plain}} )); then
+                _describe -V 'values' plain && result=0
+            fi
+            return $result
         }}"#
             )?;
             out.write_all(after.as_bytes())?;
