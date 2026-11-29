@@ -775,7 +775,7 @@ impl Picker {
                                 .push(Span::raw(crate::icons::glyph(c.kind)).fg(provider_colour));
                             provider.push(Span::raw(" "));
                         }
-                        provider.push(Span::raw(c.kind.as_str()).fg(provider_colour));
+                        provider.push(Span::raw(c.kind.as_str()));
                         let mut summary = vec![Span::raw("Host   ").dim(), name];
                         let mut metadata = Vec::new();
                         if heading < 2 {
@@ -1328,6 +1328,7 @@ host = "10.9.9.9"
     fn picker_renders_details_across_layouts() {
         let keys = Keys::new(&Default::default()).unwrap();
         let mut picker = Picker::new(&config(), false);
+        picker.icons = true;
         picker.step(1);
         for (w, h) in [(1, 1), (46, 10), (65, 22), (100, 25)] {
             use ratatui::backend::TestBackend;
@@ -1346,6 +1347,18 @@ host = "10.9.9.9"
                 assert!(rendered.contains("• VNC"), "{rendered}");
                 assert!(!rendered.contains("(default)"), "{rendered}");
                 assert!(!rendered.contains("openstack"), "{rendered}");
+                let kind = console_core::config::Kind::Vnc;
+                let cells = &terminal.backend().buffer().content;
+                let icon = cells
+                    .iter()
+                    .find(|cell| cell.symbol() == crate::icons::glyph(kind))
+                    .unwrap();
+                assert_eq!(icon.fg, crate::icons::palette(kind).0);
+                let label = cells
+                    .windows(3)
+                    .find(|cells| cells.iter().map(|cell| cell.symbol()).eq(["v", "n", "c"]))
+                    .unwrap();
+                assert!(label.iter().all(|cell| cell.fg == Color::Reset));
             }
         }
     }

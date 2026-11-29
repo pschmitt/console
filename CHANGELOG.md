@@ -5,6 +5,7 @@
 - Open a one-off connection from the picker with Ctrl+N.
 - Give the host list and filter at least 24 columns by default when space permits.
 - Group the selected host’s views under Available connections.
+- Color the provider icon in Type and render its label in the normal text color.
 
 - Add `--vnc` as shorthand for `--view vnc`.
 - Use Shift+Alt+Q to quit the picker or any console view.
