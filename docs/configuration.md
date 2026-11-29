@@ -189,3 +189,25 @@ PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd
 | Setting | | |
 | --- | --- | --- |
 | `command` | Run with `sh -c` on the terminal | required |
+
+
+## TUI key bindings
+
+An action listed under `[tui.keys]` replaces its default keys. A list can
+contain several bindings or be empty. These settings affect the picker and
+built-in graphical viewer. Text consoles use their own terminal controls.
+
+```toml
+[tui.keys]
+quit = ["ctrl-alt-q"]
+open = ["enter", "o"]
+graphical = ["v"]
+text = ["s"]
+detach = ["ctrl-]", "ctrl-5"]
+restart = ["ctrl-r", "f5"]
+next_view = ["f6"]
+```
+
+The remaining action names are `back`, `up`, `down`, `first`, `last`,
+`filter`, `help`, and `toggle_input`. Use a character, a named key such as
+`up`, `esc` or `f5`, or a chord with `ctrl-`, `alt-`, or `shift-`.

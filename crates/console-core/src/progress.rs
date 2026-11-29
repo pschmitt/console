@@ -6,7 +6,7 @@
 //! sequence out of the output with [`scan`], and [`ready`] tells it that the
 //! console itself is there.
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 
 /// Set (to `1`) by the dashboard for the commands it runs.
 pub const TUI_ENV: &str = "CONSOLE_TUI";
@@ -28,9 +28,28 @@ fn clean(text: &str) -> String {
 /// What is happening now: a line `PREFIX TEXT` by hand, a step for the
 /// dashboard otherwise.
 pub fn step(prefix: &str, text: &str) {
-    let mut err = std::io::stderr().lock();
+    render(prefix, text, "\x1b[1;36m", '▸');
+}
+
+pub(crate) fn waiting(prefix: &str, text: &str) {
+    render(prefix, text, "\x1b[1;33m", '◌');
+}
+
+fn render(prefix: &str, text: &str, color: &str, marker: char) {
+    let stderr = std::io::stderr();
+    let styled = stderr.is_terminal()
+        && std::env::var_os("NO_COLOR").is_none()
+        && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
+    let mut err = stderr.lock();
     if in_tui() {
         let _ = write!(err, "\x1b]777;console;status;{}\x07", clean(text));
+    } else if styled && !prefix.is_empty() {
+        let provider = prefix.trim().trim_end_matches(':').to_ascii_uppercase();
+        let _ = writeln!(
+            err,
+            "  {color}{marker} {provider:<9}\x1b[0m {}",
+            clean(text)
+        );
     } else {
         let _ = writeln!(err, "{prefix}{text}");
     }

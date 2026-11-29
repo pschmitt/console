@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The console picker shows provider labels, search, selected console details and a keybinding guide.
+- Configure picker and viewer keys in `[tui.keys]`. Ctrl+Alt+Q exits the TUI directly.
+- Interactive progress uses compact provider labels and shorter OCI messages.
+
 - Open RDP desktops in the built-in terminal viewer from named consoles, the picker or an
   `rdp://` URI.
 - Run optional `start_command` and `stop_command` hooks around a console

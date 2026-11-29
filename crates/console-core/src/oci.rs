@@ -879,17 +879,17 @@ impl Supervisor {
                 }
                 Ok(Event::Closing) => {
                     if !self.quiet {
-                        info(
-                            "the instance has another console connection (OCI allows one at a \
-                             time); closing it",
+                        crate::progress::waiting(
+                            "oci: ",
+                            "Closing the previous console connection",
                         );
                     }
                 }
                 Ok(Event::Waiting) => {
                     if !self.quiet {
-                        info(
-                            "an earlier console connection of the instance is still closing \
-                             (OCI allows one at a time); waiting for it",
+                        crate::progress::waiting(
+                            "oci: ",
+                            "Waiting for OCI to release the console slot",
                         );
                     }
                 }
@@ -1277,14 +1277,9 @@ fn session(opts: &Options) -> Result<i32> {
 
     let target = cli.resolve_instance(opts)?;
     check_signal()?;
-    info(&format!(
-        "connecting to {} ({}) using {}",
-        sanitize(opts.instance.trim()),
-        target.id,
-        key.display()
-    ));
+    info(&format!("Connecting to {}", sanitize(opts.instance.trim())));
 
-    info("requesting an OCI console connection (this can take a minute)");
+    info("Requesting a console connection · usually under a minute");
     // From here on, whatever happens (also to us), the helper deletes the
     // connection that gets created.
     let mut owner = Supervisor::start(&cli, &target, &pubkey, opts.keep, opts.keep_others)?;
@@ -1305,7 +1300,7 @@ fn serve(
     let id = owner.wait_created().context("no console connection")?;
     check_signal()?;
 
-    info("waiting for the console connection to become active");
+    crate::progress::waiting("oci: ", "Waiting for the connection to become active");
     let connstr = cli.wait_active(&id)?;
     check_signal()?;
     let console = parse_connection_string(&connstr, &id, &target.id)?;

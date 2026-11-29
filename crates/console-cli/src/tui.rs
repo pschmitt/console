@@ -6,26 +6,19 @@ use std::time::Duration;
 
 use anyhow::Result;
 use console_core::config::{Config, Console, Target, View};
-use console_core::viewer::{PaneOptions, Viewer};
+use console_core::viewer::{KeyHints, PaneOptions, Viewer};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
-    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEventKind, KeyModifiers,
 };
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout};
-use ratatui::style::{Style, Stylize};
+use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap};
 
-/// `Ctrl+]` (also reported as `Ctrl+5`) gives the keyboard back.
-fn is_detach(k: &KeyEvent) -> bool {
-    k.modifiers.contains(KeyModifiers::CONTROL) && matches!(k.code, KeyCode::Char(']' | '5'))
-}
-
-fn ctrl(k: &KeyEvent, c: char) -> bool {
-    k.modifiers.contains(KeyModifiers::CONTROL) && k.code == KeyCode::Char(c)
-}
+mod keys;
+use keys::{Action, Keys};
 
 /// The terminal in TUI mode, with the mouse; restored when dropped.
 struct Screen(Option<DefaultTerminal>);
@@ -69,21 +62,27 @@ enum Exit {
     Back,
     /// The user asked for another view (F6).
     Next,
+    Quit,
 }
 
 /// Show a graphical view full-screen until the user leaves.
-pub fn show(console: &Console, view: &View) -> Result<i32> {
+pub fn show(
+    console: &Console,
+    view: &View,
+    settings: &console_core::config::TuiSettings,
+) -> Result<i32> {
     if !view.target.graphical() {
         return crate::run::external(console, view);
     }
+    let keys = Keys::new(&settings.keys)?;
     let mut screen = Screen::enter();
     let more = console.views.len() > 1;
-    let exit = viewer_loop(&mut screen, console, view, more, true)?;
+    let exit = viewer_loop(&mut screen, console, view, more, &keys)?;
     drop(screen);
     if let Exit::Next = exit {
         let i = console.views.iter().position(|v| v == view).unwrap_or(0);
         let next = &console.views[(i + 1) % console.views.len()];
-        return show(console, next);
+        return show(console, next, settings);
     }
     Ok(0)
 }
@@ -93,21 +92,23 @@ fn viewer_loop(
     console: &Console,
     view: &View,
     more_views: bool,
-    standalone: bool,
+    keys: &Keys,
 ) -> Result<Exit> {
     let (Target::Vnc(endpoint) | Target::Rdp(endpoint)) = &view.target else {
         anyhow::bail!("not a graphical view");
     };
     let mut viewer = Viewer::new(endpoint.clone());
+    viewer.set_key_hints(KeyHints {
+        toggle_input: keys.hint(Action::ToggleInput).into(),
+        restart: keys.hint(Action::Restart).into(),
+        next: keys.hint(Action::Next).into(),
+        exit: keys.hint(Action::Quit).into(),
+    });
     let title = match &console.description {
         Some(d) => format!(" {} · {} ", console.name, d),
         None => format!(" {} ", console.name),
     };
-    let detach = if standalone {
-        "Ctrl+] quit"
-    } else {
-        "Ctrl+] list"
-    };
+    let detach = keys.hint(Action::Detach);
     let exit = loop {
         viewer.start();
         viewer.pump();
@@ -129,16 +130,17 @@ fn viewer_loop(
         }
         match event::read()? {
             Event::Key(k) if matches!(k.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
-                if is_detach(&k) {
+                if keys.is(Action::Quit, k) {
+                    break Exit::Quit;
+                } else if keys.is(Action::Detach, k) {
                     break Exit::Back;
-                } else if ctrl(&k, 't') {
+                } else if keys.is(Action::ToggleInput, k) {
                     viewer.toggle_view_only();
-                } else if ctrl(&k, 'r') || k.code == KeyCode::F(5) {
+                } else if keys.is(Action::Restart, k) {
                     viewer.restart();
-                } else if k.code == KeyCode::F(6) && more_views {
+                } else if keys.is(Action::Next, k) && more_views {
                     break Exit::Next;
-                } else if viewer.view_only() && matches!(k.code, KeyCode::Char('q') | KeyCode::Esc)
-                {
+                } else if viewer.view_only() && keys.is(Action::Back, k) {
                     // Nothing goes to the desktop: q and Esc are free.
                     break Exit::Back;
                 } else {
@@ -154,7 +156,7 @@ fn viewer_loop(
         }
     };
     viewer.release();
-    viewer.shutdown(true);
+    viewer.shutdown(!matches!(exit, Exit::Quit));
     Ok(exit)
 }
 
@@ -170,6 +172,7 @@ struct Picker {
     filtering: bool,
     state: ListState,
     status: String,
+    help: bool,
     read_only: bool,
 }
 
@@ -197,6 +200,7 @@ impl Picker {
             filtering: false,
             state,
             status,
+            help: false,
             read_only,
         }
     }
@@ -209,6 +213,9 @@ impl Picker {
             .filter(|(_, r)| {
                 needle.is_empty()
                     || r.name.to_lowercase().contains(&needle)
+                    || r.console
+                        .as_ref()
+                        .is_ok_and(|c| c.kind.as_str().contains(&needle))
                     || r.console.as_ref().is_ok_and(|c| {
                         c.description
                             .as_deref()
@@ -235,72 +242,218 @@ impl Picker {
             .select(Some((cur + by).clamp(0, n as isize - 1) as usize));
     }
 
-    fn draw(&mut self, f: &mut ratatui::Frame) {
-        let [list_area, status_area] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
+    fn draw(&mut self, f: &mut ratatui::Frame, keys: &Keys) {
+        let area = f.area();
+        let [header_area, body, status] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Min(1),
+            Constraint::Length(2),
+        ])
+        .areas(area);
         let visible = self.visible();
-        let width = visible
-            .iter()
-            .map(|&i| self.rows[i].name.len())
-            .max()
-            .unwrap_or(0);
-        let items: Vec<ListItem> = visible
-            .iter()
-            .map(|&i| {
-                let r = &self.rows[i];
-                let mut spans = vec![Span::raw(format!("{:width$}  ", r.name)).bold()];
-                match &r.console {
+        let search = if self.filter.is_empty() && !self.filtering {
+            "Search by name, provider, or description".into()
+        } else {
+            format!("{}▏", self.filter)
+        };
+        let header = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .title(Line::from(vec![
+                Span::raw(" Console ").bold().cyan(),
+                Span::raw(format!(
+                    " {} / {} consoles ",
+                    visible.len(),
+                    self.rows.len()
+                ))
+                .dim(),
+                if self.read_only {
+                    Span::raw(" Read-only ").yellow()
+                } else {
+                    Span::raw("")
+                },
+            ]));
+        f.render_widget(
+            Paragraph::new(search)
+                .block(header)
+                .style(if self.filtering {
+                    Style::new().fg(Color::White)
+                } else {
+                    Style::new().dim()
+                }),
+            header_area,
+        );
+        let (list_area, detail_area) = if body.width >= 76 {
+            let [list, detail] =
+                Layout::horizontal([Constraint::Fill(3), Constraint::Fill(2)]).areas(body);
+            (list, Some(detail))
+        } else if body.height >= 12 {
+            let [list, detail] =
+                Layout::vertical([Constraint::Fill(1), Constraint::Length(7)]).areas(body);
+            (list, Some(detail))
+        } else {
+            (body, None)
+        };
+        if self.help {
+            let rows = keys
+                .help()
+                .map(|(name, bindings)| {
+                    Line::from(vec![
+                        Span::raw(format!("{:16}", name.replace('_', " "))).cyan(),
+                        Span::raw(bindings),
+                    ])
+                })
+                .collect::<Vec<_>>();
+            f.render_widget(
+                Paragraph::new(rows).block(panel(" Key bindings ", Color::Cyan)),
+                body,
+            );
+        } else {
+            let items = visible
+                .iter()
+                .map(|&i| {
+                    let row = &self.rows[i];
+                    let badge = match &row.console {
+                        Ok(c) => Span::styled(
+                            format!("{:<10}", c.kind.as_str()),
+                            provider_style(c.kind.as_str()),
+                        ),
+                        Err(_) => Span::raw("invalid   ").red(),
+                    };
+                    ListItem::new(Line::from(vec![badge, Span::raw(row.name.as_str()).bold()]))
+                })
+                .collect::<Vec<_>>();
+            if items.is_empty() {
+                let empty = if self.rows.is_empty() {
+                    self.status.as_str()
+                } else {
+                    "No consoles match this search."
+                };
+                f.render_widget(
+                    Paragraph::new(empty)
+                        .wrap(Wrap { trim: true })
+                        .block(panel(" Consoles ", Color::DarkGray)),
+                    list_area,
+                );
+            } else {
+                let list = List::new(items)
+                    .block(panel(" Consoles ", Color::Cyan))
+                    .highlight_symbol("▌ ")
+                    .highlight_style(Style::new().bg(Color::Rgb(31, 48, 65)).fg(Color::White));
+                f.render_stateful_widget(list, list_area, &mut self.state);
+            }
+            if let (Some(area), Some(i)) = (detail_area, self.selected()) {
+                let row = &self.rows[i];
+                let (lines, accent) = match &row.console {
                     Ok(c) => {
-                        let views = c
-                            .views
-                            .iter()
-                            .map(|v| v.kind.as_str())
-                            .collect::<Vec<_>>()
-                            .join(",");
-                        spans.push(Span::raw(format!("{:9} ", c.kind.as_str())).cyan());
-                        spans.push(Span::raw(format!("{views:16} ")).dim());
-                        if let Some(d) = &c.description {
-                            spans.push(Span::raw(d.clone()));
+                        let mut lines = vec![Line::from(row.name.as_str()).bold()];
+                        if let Some(description) = &c.description {
+                            lines.push(Line::from(description.as_str()).dim());
                         }
+                        lines.push(Line::from(""));
+                        for (i, view) in c.views.iter().enumerate() {
+                            lines.push(Line::from(vec![
+                                Span::raw(if i == 0 { "● " } else { "○ " }).cyan(),
+                                Span::raw(view.kind.as_str()),
+                                if i == 0 {
+                                    Span::raw("   default").dim()
+                                } else {
+                                    Span::raw("")
+                                },
+                            ]));
+                        }
+                        if c.read_only {
+                            lines.push(Line::from("Read-only").yellow());
+                        }
+                        (lines, Color::DarkGray)
                     }
-                    Err(e) => spans.push(Span::raw(format!("invalid: {e}")).red()),
-                }
-                ListItem::new(Line::from(spans))
-            })
-            .collect();
-        let title = if self.filter.is_empty() && !self.filtering {
-            " consoles ".to_string()
+                    Err(error) => (
+                        vec![
+                            Line::from(row.name.as_str()).bold(),
+                            Line::from(error.as_str()).red(),
+                        ],
+                        Color::Red,
+                    ),
+                };
+                f.render_widget(
+                    Paragraph::new(lines)
+                        .wrap(Wrap { trim: true })
+                        .block(panel(" Selected console ", accent)),
+                    area,
+                );
+            }
+        }
+        let shortcuts = [
+            (Action::Open, "open"),
+            (Action::Graphical, "graphical"),
+            (Action::Text, "text"),
+            (Action::Filter, "filter"),
+            (Action::Help, "keys"),
+            (Action::Quit, "exit"),
+        ];
+        let hints = if self.filtering {
+            Line::from("Enter apply  ·  Esc clear").dim()
         } else {
-            format!(" consoles · /{} ", self.filter)
-        };
-        let list = List::new(items)
-            .block(Block::new().borders(Borders::TOP).title(title))
-            .highlight_style(Style::new().reversed());
-        f.render_stateful_widget(list, list_area, &mut self.state);
-        let help = if self.filtering {
-            "type to filter · Enter done · Esc clear".to_string()
-        } else if self.status.is_empty() {
-            format!(
-                "Enter open · v graphical · s serial · / filter · q quit{}",
-                if self.read_only { " · read-only" } else { "" }
+            Line::from(
+                shortcuts
+                    .into_iter()
+                    .filter_map(|(action, label)| {
+                        let key = keys.hint(action);
+                        (!key.is_empty()).then(|| {
+                            [
+                                Span::raw(key).cyan().bold(),
+                                Span::raw(format!(" {label}   ")).dim(),
+                            ]
+                        })
+                    })
+                    .flatten()
+                    .collect::<Vec<_>>(),
             )
-        } else {
-            self.status.clone()
         };
-        f.render_widget(Paragraph::new(help).dim(), status_area);
+        f.render_widget(
+            Paragraph::new(vec![hints, Line::from(self.status.as_str()).yellow()]),
+            status,
+        );
     }
+}
+
+fn panel(title: &str, accent: Color) -> Block<'_> {
+    Block::new()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(accent))
+        .title(title)
+}
+
+fn provider_style(provider: &str) -> Style {
+    Style::new().fg(match provider {
+        "openstack" => Color::LightBlue,
+        "oci" => Color::LightRed,
+        "pikvm" => Color::LightMagenta,
+        "rdp" => Color::LightGreen,
+        _ => Color::Cyan,
+    })
 }
 
 /// The picker: choose a console and open it; back to the list afterwards.
 pub fn pick(config: Config, read_only: bool) -> Result<i32> {
+    let keys = Keys::new(&config.tui.keys)?;
     let mut picker = Picker::new(&config, read_only);
     let mut screen = Screen::enter();
-    loop {
-        screen.terminal().draw(|f| picker.draw(f))?;
+    'picker: loop {
+        screen.terminal().draw(|f| picker.draw(f, &keys))?;
         let Event::Key(k) = event::read()? else {
             continue;
         };
         if k.kind != KeyEventKind::Press {
+            continue;
+        }
+        if keys.is(Action::Quit, k)
+            || (k.code == KeyCode::Char('c') && k.modifiers == KeyModifiers::CONTROL)
+        {
+            break;
+        }
+        if picker.help {
+            picker.help = false;
             continue;
         }
         if picker.filtering {
@@ -313,7 +466,11 @@ pub fn pick(config: Config, read_only: bool) -> Result<i32> {
                 KeyCode::Backspace => {
                     picker.filter.pop();
                 }
-                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(c)
+                    if !k
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     picker.filter.push(c);
                 }
                 _ => {}
@@ -323,34 +480,35 @@ pub fn pick(config: Config, read_only: bool) -> Result<i32> {
                 .select((!picker.visible().is_empty()).then_some(0));
             continue;
         }
-        let want = match k.code {
-            KeyCode::Char('q') | KeyCode::Esc => break,
-            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => break,
-            KeyCode::Down | KeyCode::Char('j') => {
-                picker.step(1);
-                continue;
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                picker.step(-1);
-                continue;
-            }
-            KeyCode::Home | KeyCode::Char('g') => {
-                picker.state.select(Some(0));
-                continue;
-            }
-            KeyCode::End | KeyCode::Char('G') => {
-                picker.step(isize::MAX / 2);
-                continue;
-            }
-            KeyCode::Char('/') => {
-                picker.filtering = true;
-                picker.status.clear();
-                continue;
-            }
-            KeyCode::Enter => None,
-            KeyCode::Char('v') => Some(true),
-            KeyCode::Char('s') => Some(false),
-            _ => continue,
+        let want = if keys.is(Action::Back, k) {
+            break;
+        } else if keys.is(Action::Down, k) {
+            picker.step(1);
+            continue;
+        } else if keys.is(Action::Up, k) {
+            picker.step(-1);
+            continue;
+        } else if keys.is(Action::First, k) {
+            picker.step(isize::MIN / 2);
+            continue;
+        } else if keys.is(Action::Last, k) {
+            picker.step(isize::MAX / 2);
+            continue;
+        } else if keys.is(Action::Filter, k) {
+            picker.filtering = true;
+            picker.status.clear();
+            continue;
+        } else if keys.is(Action::Help, k) {
+            picker.help = true;
+            continue;
+        } else if keys.is(Action::Open, k) {
+            None
+        } else if keys.is(Action::Graphical, k) {
+            Some(true)
+        } else if keys.is(Action::Text, k) {
+            Some(false)
+        } else {
+            continue;
         };
         let Some(i) = picker.selected() else { continue };
         let mut console = match &picker.rows[i].console {
@@ -383,18 +541,26 @@ pub fn pick(config: Config, read_only: bool) -> Result<i32> {
             );
             continue;
         };
+        let mut quit = false;
         let result = crate::run::session(&console, || {
             let mut view = view.clone();
             loop {
                 if !view.target.graphical() {
                     break screen.suspend(|| crate::run::external(&console, &view));
                 }
-                match viewer_loop(&mut screen, &console, &view, console.views.len() > 1, false)? {
+                match viewer_loop(&mut screen, &console, &view, console.views.len() > 1, &keys)? {
                     Exit::Back => break Ok(0),
+                    Exit::Quit => {
+                        quit = true;
+                        break Ok(0);
+                    }
                     Exit::Next => view = next_view(&console, &view),
                 }
             }
         });
+        if quit {
+            break 'picker;
+        }
         picker.status = match result {
             Ok(0) => String::new(),
             Ok(code) => format!("{}: exited with status {code}", console.name),
@@ -424,6 +590,7 @@ fn force_read_only(console: &mut Console) {
 mod tests {
     use super::*;
     use console_core::config::ViewKind;
+    use ratatui::crossterm::event::KeyEvent;
 
     fn config() -> Config {
         Config::parse(
@@ -456,6 +623,57 @@ host = "10.9.9.9"
             p.rows[0].console.is_err(),
             "broken is listed, with its error"
         );
+    }
+
+    #[test]
+    fn configured_keys_replace_defaults_and_quit_matches_only_its_chord() {
+        let mut config = config();
+        config
+            .tui
+            .keys
+            .insert("graphical".into(), vec!["alt-v".into()]);
+        let keys = Keys::new(&config.tui.keys).unwrap();
+        assert!(!keys.is(
+            Action::Graphical,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE)
+        ));
+        assert!(keys.is(
+            Action::Graphical,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::ALT)
+        ));
+        assert!(!keys.is(
+            Action::Quit,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::CONTROL)
+        ));
+        assert!(keys.is(
+            Action::Quit,
+            KeyEvent::new(
+                KeyCode::Char('q'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT
+            )
+        ));
+    }
+
+    #[test]
+    fn picker_renders_details_across_layouts() {
+        let keys = Keys::new(&Default::default()).unwrap();
+        let mut picker = Picker::new(&config(), false);
+        picker.step(1);
+        for (w, h) in [(1, 1), (46, 10), (65, 22), (100, 25)] {
+            use ratatui::backend::TestBackend;
+            let mut terminal = ratatui::Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|f| picker.draw(f, &keys)).unwrap();
+            let rendered = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            if w >= 65 {
+                assert!(rendered.contains("the lab desktop"), "{rendered}");
+            }
+        }
     }
 
     #[test]

@@ -98,6 +98,8 @@ that do not check out marked as invalid.
 | `s` | Open its text view |
 | `/` | Filter by name or description (`Enter` keeps it, `Esc` clears it) |
 | `q`, `Esc`, `Ctrl+C` | Quit |
+| `Ctrl+Alt+Q` | Exit directly from the picker or graphical viewer |
+| `?` | Show the current key bindings |
 
 A text console takes over the terminal and the picker comes back when it
 ends. `console tui --read-only` opens every console read-only.

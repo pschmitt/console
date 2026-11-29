@@ -149,7 +149,10 @@ fn main() -> ExitCode {
 }
 
 /// The console ARGS name, from the configuration or made up on the spot.
-fn resolve(config_path: Option<&Path>, args: &OpenArgs) -> Result<Console> {
+fn resolve(
+    config_path: Option<&Path>,
+    args: &OpenArgs,
+) -> Result<(Console, console_core::config::TuiSettings)> {
     let target = args.target.as_deref().context("no console given")?;
     if args.password.is_some() && std::env::var_os("CONSOLE_PASSWORD").is_none() {
         eprintln!(
@@ -162,7 +165,8 @@ fn resolve(config_path: Option<&Path>, args: &OpenArgs) -> Result<Console> {
     } else {
         Config::load(config_path)?
     };
-    adhoc::resolve(&config, target, args)
+    let console = adhoc::resolve(&config, target, args)?;
+    Ok((console, config.tui))
 }
 
 const COMPLETION_ENV: &str = "CONSOLE_COMPLETE";
@@ -226,9 +230,9 @@ fn completions(shell: Shell) -> Result<()> {
 }
 
 fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
-    let console = resolve(config, args)?;
+    let (console, settings) = resolve(config, args)?;
     let view = console.view(args.view)?.clone();
-    run::session(&console, || tui::show(&console, &view))
+    run::session(&console, || tui::show(&console, &view, &settings))
 }
 
 fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {

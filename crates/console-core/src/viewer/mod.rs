@@ -133,8 +133,28 @@ pub struct PaneOptions<'a> {
     pub more_views: bool,
 }
 
+/// Shortcut labels supplied by hosts with configurable bindings.
+pub struct KeyHints {
+    pub toggle_input: String,
+    pub restart: String,
+    pub next: String,
+    pub exit: String,
+}
+
+impl Default for KeyHints {
+    fn default() -> Self {
+        Self {
+            toggle_input: "Ctrl+T".into(),
+            restart: "Ctrl+R/F5".into(),
+            next: "F6".into(),
+            exit: String::new(),
+        }
+    }
+}
+
 /// A graphical console in a pane.
 pub struct Viewer {
+    keys: KeyHints,
     endpoint: VncEndpoint,
     run: Option<Run>,
     /// Terminal graphics were looked for since the viewer last (re)started.
@@ -168,6 +188,7 @@ pub struct Viewer {
 impl Viewer {
     pub fn new(endpoint: VncEndpoint) -> Self {
         Self {
+            keys: KeyHints::default(),
             endpoint,
             run: None,
             checked: false,
@@ -184,6 +205,10 @@ impl Viewer {
             ended: None,
             force: false,
         }
+    }
+
+    pub fn set_key_hints(&mut self, keys: KeyHints) {
+        self.keys = keys;
     }
 
     pub fn endpoint(&self) -> &VncEndpoint {
@@ -500,23 +525,34 @@ impl Viewer {
             } else {
                 opts.border
             });
-        let toggle = if self.endpoint.read_only {
-            ""
-        } else {
-            " · Ctrl+T view-only"
-        };
-        let hint = if opts.captured {
-            Some(format!(
-                " {} back{toggle} · Ctrl+R/F5 restart{} ",
-                opts.detach_key,
-                if opts.more_views {
-                    " · F6 next view"
-                } else {
-                    ""
-                }
-            ))
-        } else if running && view_only && !self.endpoint.read_only {
-            Some(" Ctrl+T sends the keyboard to the desktop ".to_string())
+        let hint = if opts.captured || (running && view_only) {
+            let bindings = [
+                (opts.detach_key, "back"),
+                (
+                    if self.endpoint.read_only {
+                        ""
+                    } else {
+                        &self.keys.toggle_input
+                    },
+                    if view_only {
+                        "enable input"
+                    } else {
+                        "view-only"
+                    },
+                ),
+                (&self.keys.restart, "restart"),
+                (
+                    if opts.more_views { &self.keys.next } else { "" },
+                    "next view",
+                ),
+                (&self.keys.exit, "exit"),
+            ];
+            let labels = bindings
+                .iter()
+                .filter(|(key, _)| !key.is_empty())
+                .map(|(key, action)| format!("{key} {action}"))
+                .collect::<Vec<_>>();
+            Some(format!(" {} ", labels.join(" · ")))
         } else if running && !view_only {
             Some(" click or ⇧↓ to control ".to_string())
         } else {
@@ -553,22 +589,35 @@ impl Viewer {
             } else {
                 "still waiting for the desktop's first picture"
             };
-            let loading = loading_screen(
+            let mut loading = loading_screen(
                 "Opening the graphical console",
                 note,
                 run.started.elapsed(),
                 hint,
             );
+            if run.started.elapsed().as_secs() >= 10 {
+                loading.pop();
+                if !self.keys.restart.is_empty() {
+                    loading.push(Line::from(
+                        format!("{} starts over", self.keys.restart).dim(),
+                    ));
+                }
+            }
             render_loading(f, inner, loading);
             return;
         } else if self.ended.is_some() {
             lines.push(Line::from(self.note.clone().red()));
             lines.push(Line::default());
-            let mut hint = String::from("Ctrl+R or F5 starts the viewer again");
-            if opts.more_views {
-                hint.push_str("; F6 shows the next view (such as the serial console)");
+            if !self.keys.restart.is_empty() {
+                lines.push(Line::from(
+                    format!("{} starts the viewer again", self.keys.restart).dim(),
+                ));
             }
-            lines.push(Line::from(hint.dim()));
+            if opts.more_views && !self.keys.next.is_empty() {
+                lines.push(Line::from(
+                    format!("{} shows the next view", self.keys.next).dim(),
+                ));
+            }
         } else {
             lines.push(Line::from("starting…".dim()));
         }

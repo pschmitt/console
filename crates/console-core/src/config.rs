@@ -703,6 +703,15 @@ pub struct Config {
     pub defaults: Entry,
     #[serde(default)]
     pub consoles: BTreeMap<String, Entry>,
+    #[serde(default)]
+    pub tui: TuiSettings,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiSettings {
+    #[serde(default)]
+    pub keys: BTreeMap<String, Vec<String>>,
 }
 
 impl Config {
@@ -747,6 +756,7 @@ impl Config {
     pub fn merge(mut self, other: Self) -> Self {
         self.defaults = other.defaults.with_defaults(&self.defaults);
         self.consoles.extend(other.consoles);
+        self.tui.keys.extend(other.tui.keys);
         self
     }
 
