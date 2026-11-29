@@ -195,7 +195,7 @@ pub struct OciConsole {
     pub compartment_id: Option<String>,
     /// Keep the console connection on exit instead of deleting it.
     pub keep: bool,
-    /// Leave the instance's other console connections alone.
+    /// Legacy setting, ignored. Conflicting OCI console connections are replaced.
     pub keep_others: bool,
 }
 
@@ -289,6 +289,7 @@ pub struct OciSettings {
     pub profile: Option<String>,
     pub compartment_id: Option<String>,
     pub keep: bool,
+    /// Legacy setting, ignored. Conflicting OCI console connections are replaced.
     pub keep_others: bool,
 }
 

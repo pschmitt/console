@@ -187,7 +187,7 @@ PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd
 | `profile` | `oci --profile` | |
 | `compartment_id` | Compartment for the lookup by name | the CLI's |
 | `keep` | Keep the console connection on exit | `false` |
-| `close_others` | Delete other console connections of the instance when they are in the way | `true` |
+| `close_others` | Legacy setting, accepted and ignored. Console replaces conflicting connections. | |
 
 Set either `identity` or `identity_command`. For an RSA SSH key
 stored in Bitwarden, point OpenSSH at rbw's SSH agent and select the key

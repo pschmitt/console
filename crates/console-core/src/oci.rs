@@ -83,8 +83,7 @@ pub struct Options {
     pub compartment_id: Option<String>,
     /// Do not delete the console connection on exit
     pub keep: bool,
-    /// Leave the instance's other console connections alone. By default they
-    /// are deleted when they stand in the way (OCI allows one per instance).
+    /// Legacy setting, ignored. Conflicting OCI console connections are replaced.
     pub keep_others: bool,
     /// The `oci` binary (default: `oci` from the PATH)
     pub oci_bin: Option<PathBuf>,
@@ -653,27 +652,14 @@ find_ours() {
   fi
 }
 
-# Console connections of the instance that are ACTIVE and not console's: someone
-# else's session, or a leftover. OCI allows one connection per instance.
-foreign() {
-  if [ -n "$CONSOLE_OCI_COMPARTMENT" ]; then
-    set -- "$@" "--compartment-id=$CONSOLE_OCI_COMPARTMENT"
-  fi
-  $to "$@" compute instance-console-connection list \
-    "--instance-id=$CONSOLE_OCI_INSTANCE" --all \
-    --query "length(data[?\"lifecycle-state\"=='ACTIVE' && \"freeform-tags\".\"console\"==null && \"freeform-tags\".\"luks-ssh-unlock\"==null])" \
-    --raw-output </dev/null 2>/dev/null
-}
-
-# The instance's ACTIVE console connections, whoever made them (before this
-# helper's own exists): the ones to close when CONSOLE_OCI_CLOSE_OTHERS is 1.
+# Connections that can be deleted. OCI may already be deleting the previous one.
 others() {
   if [ -n "$CONSOLE_OCI_COMPARTMENT" ]; then
     set -- "$@" "--compartment-id=$CONSOLE_OCI_COMPARTMENT"
   fi
   $to "$@" compute instance-console-connection list \
     "--instance-id=$CONSOLE_OCI_INSTANCE" --all \
-    --query "data[?\"lifecycle-state\"=='ACTIVE'].id | join(' ', @)" \
+    --query "data[?\"lifecycle-state\"=='ACTIVE' || \"lifecycle-state\"=='FAILED'].id | join(' ', @)" \
     --raw-output </dev/null
 }
 
@@ -687,8 +673,8 @@ conflict_timeout() {
 }
 
 # A connection that is still there (another session's, a leftover, or console's
-# own closing after a view switch) makes OCI refuse a new one with 409. Close
-# the others (CONSOLE_OCI_CLOSE_OTHERS) or wait for them to go.
+# own closing after a view switch) makes OCI refuse a new one with 409.
+# Delete the connections OCI still reports as available or failed.
 conflict_deadline=
 closed=
 while :; do
@@ -716,46 +702,39 @@ while :; do
   if [ -n "$to" ]; then
     to="timeout -k 1 $left"
   fi
-  if [ "$CONSOLE_OCI_CLOSE_OTHERS" = 1 ]; then
-    if [ "$closed" != 1 ]; then
-      old=$(others "$@")
-      case $? in
-        0) ;;
-        124|137) conflict_timeout ;;
-        *) printf 'conflict-list-failed\n' 2>/dev/null; exit 1 ;;
-      esac
-      if [ -n "$old" ]; then
-        printf 'closing\n' 2>/dev/null
-      fi
-      for other in $old; do
-        if valid_id "$other"; then
-          left=$(remaining)
-          [ "$left" -gt 0 ] || conflict_timeout
-          if [ -n "$to" ]; then
-            to="timeout -k 1 $left"
-          fi
-          printf 'retiring\n' 2>/dev/null
-          $to "$@" compute instance-console-connection delete \
-            "--instance-console-connection-id=$other" --force \
-            --wait-for-state DELETED --wait-interval-seconds 2 \
-            "--max-wait-seconds=$left" </dev/null >/dev/null
-          case $? in
-            0) closed=1 ;;
-            2|124|137) conflict_timeout ;;
-            *) printf 'conflict-delete-failed\n' 2>/dev/null; exit 1 ;;
-          esac
-        fi
-      done
-      if [ "$closed" = 1 ]; then
-        continue
-      fi
+  old=$(others "$@")
+  case $? in
+    0) ;;
+    124|137) conflict_timeout ;;
+    *) printf 'conflict-list-failed\n' 2>/dev/null; exit 1 ;;
+  esac
+  replaced=
+  for other in $old; do
+    if ! valid_id "$other"; then
+      continue
     fi
-  else
-    n=$(foreign "$@")
-    if [ -n "$n" ] && [ "$n" != 0 ]; then
-      printf 'busy\n' 2>/dev/null
-      exit 1
+    case " $closed " in
+      *" $other "*) continue ;;
+    esac
+    printf 'closing\n' 2>/dev/null
+    left=$(remaining)
+    [ "$left" -gt 0 ] || conflict_timeout
+    if [ -n "$to" ]; then
+      to="timeout -k 1 $left"
     fi
+    printf 'retiring\n' 2>/dev/null
+    $to "$@" compute instance-console-connection delete \
+      "--instance-console-connection-id=$other" --force \
+      --wait-for-state DELETED --wait-interval-seconds 2 \
+      "--max-wait-seconds=$left" </dev/null >/dev/null
+    case $? in
+      0) closed="$closed $other"; replaced=1 ;;
+      2|124|137) conflict_timeout ;;
+      *) printf 'conflict-delete-failed\n' 2>/dev/null; exit 1 ;;
+    esac
+  done
+  if [ "$replaced" = 1 ]; then
+    continue
   fi
   printf 'waiting\n' 2>/dev/null
   left=$(remaining)
@@ -816,8 +795,6 @@ enum Event {
     DeleteFailed(i32),
     /// An earlier connection is still closing; the helper waits for it.
     Waiting,
-    /// The instance has a connection that is not ours (OCI allows one).
-    Busy,
     /// The instance's other connections are being closed to make room.
     Closing,
     Retiring,
@@ -840,7 +817,6 @@ fn parse_event(line: &str) -> Option<Event> {
         None if line == "kept" => Some(Event::Kept),
         None if line == "deleted" => Some(Event::Deleted),
         None if line == "waiting" => Some(Event::Waiting),
-        None if line == "busy" => Some(Event::Busy),
         None if line == "closing" => Some(Event::Closing),
         None if line == "retiring" => Some(Event::Retiring),
         None if line == "conflict-timeout" => Some(Event::ConflictTimeout),
@@ -867,13 +843,7 @@ struct Supervisor {
 }
 
 impl Supervisor {
-    fn start(
-        cli: &OciCli<'_>,
-        target: &Target,
-        pubkey: &Path,
-        keep: bool,
-        keep_others: bool,
-    ) -> Result<Self> {
+    fn start(cli: &OciCli<'_>, target: &Target, pubkey: &Path, keep: bool) -> Result<Self> {
         let nonce = format!(
             "{}-{}",
             std::process::id(),
@@ -894,10 +864,6 @@ impl Supervisor {
                 target.compartment.as_deref().unwrap_or(""),
             )
             .env("CONSOLE_OCI_KEEP", if keep { "1" } else { "0" })
-            .env(
-                "CONSOLE_OCI_CLOSE_OTHERS",
-                if keep_others { "0" } else { "1" },
-            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -973,15 +939,6 @@ impl Supervisor {
                     bail!(
                         "creating the console connection failed (exit {rc}): {}",
                         describe_failure(&self.failure_text())
-                    );
-                }
-                Ok(Event::Busy) => {
-                    self.ended = true;
-                    bail!(
-                        "the instance already has a console connection, and OCI allows only one: \
-                         another session (another dashboard, the OCI web console) or a leftover. \
-                         Close it, or delete it with `oci compute instance-console-connection \
-                         delete`, and press Ctrl+R"
                     );
                 }
                 Ok(Event::ConflictTimeout) => {
@@ -1115,7 +1072,6 @@ impl Supervisor {
                 Ok(
                     Event::Failed(_)
                     | Event::Deleted
-                    | Event::Busy
                     | Event::ConflictTimeout
                     | Event::ConflictListFailed
                     | Event::ConflictDeleteFailed,
@@ -1476,8 +1432,7 @@ fn session(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
     report(&format!("Connecting to {}", sanitize(opts.instance.trim())));
     report("Requesting a console connection · usually under a minute");
     // The helper owns cleanup even if setup is cancelled before creation.
-    let mut owner =
-        Supervisor::start(&cli, &target, &identity.pubkey, opts.keep, opts.keep_others)?;
+    let mut owner = Supervisor::start(&cli, &target, &identity.pubkey, opts.keep)?;
     owner.quiet = poll.is_some();
 
     let mut handed_off = false;
@@ -1716,7 +1671,6 @@ mod tests {
         assert_eq!(parse_event("deleted"), Some(Event::Deleted));
         assert_eq!(parse_event("kept"), Some(Event::Kept));
         assert_eq!(parse_event("waiting"), Some(Event::Waiting));
-        assert_eq!(parse_event("busy"), Some(Event::Busy));
         assert_eq!(parse_event("closing"), Some(Event::Closing));
         assert_eq!(parse_event("whatever"), None);
     }
@@ -1814,9 +1768,6 @@ case "$*" in
   *"instance-console-connection list"*)
     case "$*" in *"join("*) cat '{d}/others' 2>/dev/null; exit 0 ;; esac
     case "$*" in *"--query"*"console"*) ;; *) exit 97 ;; esac
-    case "$*" in *"length("*)
-      case "$*" in *"luks-ssh-unlock"*) ;; *) exit 98 ;; esac
-      cat '{d}/foreign' 2>/dev/null || echo 0; exit 0 ;; esac
     if [ -f '{d}/list_result' ]; then cat '{d}/list_result'; fi
     exit 0 ;;
   *"instance-console-connection create"*)
@@ -1890,7 +1841,6 @@ esac
 
         let fx = fixture(&good(), instances(), "exit 7");
         fx.write("conflicts", "1");
-        fx.write("foreign", "1");
         fx.write("others", "ocid1.instanceconsoleconnection.oc1..other\n");
         let status = RefCell::new(Vec::new());
         assert_eq!(
@@ -2167,38 +2117,18 @@ esac
     }
 
     #[test]
-    fn someone_elses_connection_is_reported_at_once() {
-        let fx = fixture(&good(), instances(), "exit 0");
-        fx.write("conflicts", "99");
-        fx.write("foreign", "1");
-        let mut opts = fx.opts.clone();
-        opts.keep_others = true;
-        let err = format!("{:#}", run(&opts).unwrap_err());
-        assert!(err.contains("already has a console connection"), "{err}");
-        assert!(err.contains("OCI allows only one"), "{err}");
-        assert_eq!(
-            fx.log()
-                .iter()
-                .filter(|line| line.contains("instance-console-connection create"))
-                .count(),
-            1,
-            "a foreign connection should stop creation without retrying"
-        );
-        assert!(fx.deletes().is_empty(), "never someone else's");
-    }
-
-    #[test]
     fn other_connections_are_closed_to_make_room() {
         let fx = fixture(&good(), instances(), "exit 0");
         fx.write("conflicts", "1");
-        fx.write("foreign", "1");
         let other = "ocid1.instanceconsoleconnection.oc1..other";
         fx.write("others", &format!("{other} not-an-ocid$(touch PWNED)\n"));
-        assert_eq!(run(&fx.opts).unwrap(), 0, "{:#?}", fx.log());
+        let mut opts = fx.opts.clone();
+        opts.keep_others = true;
+        assert_eq!(run(&opts).unwrap(), 0, "{:#?}", fx.log());
         let deletes = fx.deletes();
         assert_eq!(deletes.len(), 2, "{deletes:#?}");
         assert!(deletes[0].contains(other), "the other one first");
-        assert!(deletes[0].contains("--wait-for-state DELETED"));
+        assert!(deletes[0].contains("--force --wait-for-state DELETED"));
         assert!(deletes[1].contains(CONN), "then ours, at the end");
         assert!(!fx.path("PWNED").exists());
     }
@@ -2384,14 +2314,7 @@ esac
         };
         let mut opts = fx.opts.clone();
         opts.keep = keep;
-        Supervisor::start(
-            &OciCli::new(&opts),
-            &target,
-            &fx.path("id_rsa.pub"),
-            keep,
-            false,
-        )
-        .unwrap()
+        Supervisor::start(&OciCli::new(&opts), &target, &fx.path("id_rsa.pub"), keep).unwrap()
     }
 
     #[test]

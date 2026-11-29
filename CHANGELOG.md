@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Bound OCI console conflict recovery and report deletion failures directly.
+- Always replace conflicting OCI console connections, bound recovery time and report deletion failures directly.
 
 - Recognize TermuxPP interactive sessions as Kitty graphics terminals.
 - Give rbw the terminal to unlock before opening a console that uses a direct `rbw get` command.

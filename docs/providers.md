@@ -85,9 +85,8 @@ connection:
 
 The connection is tagged and owned by a small helper process that deletes
 it when `console` ends, also when it is killed. OCI allows one console
-connection per instance: by default other connections that are in the way
-are deleted (`close_others = false` waits for them instead). When replacing a
-connection, Console waits for OCI to confirm deletion. Recovery after a
+connection per instance. Console deletes conflicting connections with
+`--force` and waits for OCI to confirm deletion. Recovery after a
 conflict has a 60-second budget that includes OCI requests. Setup reports
 elapsed time while waiting and reports listing or deletion failures directly.
 
