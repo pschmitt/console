@@ -2166,7 +2166,7 @@ esac
     /// the flag to set when run() is over, and the thread.
     fn sigterm_when(
         ready: impl Fn() -> bool + Send + 'static,
-    ) -> (Arc<AtomicBool>, thread::JoinHandle<()>) {
+    ) -> (Arc<AtomicBool>, thread::JoinHandle<Option<Instant>>) {
         let over = Arc::new(AtomicBool::new(false));
         let flag = over.clone();
         let waiter = thread::spawn(move || {
@@ -2175,8 +2175,12 @@ esac
                 thread::sleep(Duration::from_millis(10));
             }
             if !flag.load(Ordering::SeqCst) && ready() {
+                let sent = Instant::now();
                 // SAFETY: signalling ourselves, while run() has its handler in.
                 unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+                Some(sent)
+            } else {
+                None
             }
         });
         (over, waiter)
@@ -2191,12 +2195,15 @@ esac
         );
         let ready = fx.path("ready");
         let (over, waiter) = sigterm_when(move || ready.exists());
-        let started = Instant::now();
         let result = run(&fx.opts);
+        let finished = Instant::now();
         over.store(true, Ordering::SeqCst);
-        waiter.join().unwrap();
+        let interrupted = waiter
+            .join()
+            .unwrap()
+            .expect("fixture did not send SIGTERM");
         assert_eq!(result.unwrap(), 128 + libc::SIGTERM);
-        assert!(started.elapsed() < Duration::from_secs(15));
+        assert!(finished.duration_since(interrupted) < Duration::from_secs(15));
         let deletes = fx.deletes();
         assert_eq!(deletes.len(), 1, "{:#?}", fx.log());
         assert!(deletes[0].contains(CONN));
@@ -2211,10 +2218,13 @@ esac
             fs::read_to_string(&oci_log)
                 .is_ok_and(|l| l.contains("instance-console-connection create"))
         });
-        let started = Instant::now();
         let result = run(&fx.opts);
+        let finished = Instant::now();
         over.store(true, Ordering::SeqCst);
-        waiter.join().unwrap();
+        let interrupted = waiter
+            .join()
+            .unwrap()
+            .expect("fixture did not send SIGTERM");
         assert_eq!(result.unwrap(), 128 + libc::SIGTERM);
         assert!(fx.ssh_args().is_none());
         // The request ran to its end, and only then was the connection deleted.
@@ -2222,7 +2232,7 @@ esac
         assert_eq!(fx.deletes().len(), 1, "{log:#?}");
         assert!(fx.deletes()[0].contains(CONN));
         assert!(fx.path("after_create").exists(), "{log:#?}");
-        assert!(started.elapsed() < CLEANUP_WAIT + Duration::from_secs(5));
+        assert!(finished.duration_since(interrupted) < CLEANUP_WAIT + Duration::from_secs(5));
     }
 
     /// Spawn the helper without going through `run`.
