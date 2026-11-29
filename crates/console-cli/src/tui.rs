@@ -700,7 +700,7 @@ impl Picker {
             let preferred = selected
                 .and_then(|i| self.rows[i].console.as_ref().ok())
                 .map_or(4, |c| {
-                    5 + c.views.len() as u16
+                    6 + c.views.len() as u16
                         + u16::from(c.description.is_some())
                         + u16::from(c.read_only)
                 });
@@ -902,6 +902,15 @@ impl Picker {
                                         Span::raw("read-only").yellow(),
                                     ]),
                                     footer,
+                                );
+                            }
+                            if footer.height > u16::from(c.read_only) {
+                                f.render_widget(
+                                    Line::from(vec![
+                                        Span::raw("?").cyan(),
+                                        Span::raw("  Key bindings").dim(),
+                                    ]),
+                                    Rect::new(footer.x, footer.bottom() - 1, footer.width, 1),
                                 );
                             }
                         }
@@ -1551,6 +1560,10 @@ host = "10.9.9.9"
             let mut terminal = ratatui::Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
             assert!(!picker.list_area.is_empty() && !picker.view_area.is_empty());
+            assert_eq!(
+                terminal.backend().buffer()[(picker.view_area.x, height - 1)].symbol(),
+                "?"
+            );
             if side {
                 assert!(picker.view_area.x >= picker.list_area.right());
                 assert_eq!(picker.list_area.width, 24);
