@@ -2,13 +2,17 @@
 
 ## Unreleased
 
+- Open a one-off connection from the picker with Ctrl+N.
+- Size the host list to its names by default and give the remaining width to the details pane.
+
 - Add `--vnc` as shorthand for `--view vnc`.
 - Use Shift+Alt+Q to quit the picker or any console view.
 - Keep OCI serial and OpenStack log views inside the TUI.
 - Return to the host list immediately when cancelling OCI setup.
-- Open the default view by double-clicking a host. Click a specific view or use Tab and Enter to open it.
+- Open the default view by double-clicking a host, or double-click a specific view. Tab and Enter also work.
 - Remove picker borders and show details beside the host list in short terminals.
-- Let the mouse resize the picker panes. Show provider type in the details pane and open search with `/` or Ctrl+P.
+- Let the mouse resize the picker panes and show provider type in the details pane.
+- Start the picker with its inline host filter focused. Ctrl+P returns focus to the filter.
 
 - Always replace conflicting OCI console connections, bound recovery time and report deletion failures directly.
 

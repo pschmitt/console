@@ -379,6 +379,12 @@ enum OpenView {
     View(usize),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClickTarget {
+    Host(usize),
+    View { host: usize, view: usize },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SplitAxis {
     Columns,
@@ -395,7 +401,8 @@ struct Divider {
 struct Picker {
     rows: Vec<Row>,
     filter: String,
-    filter_before: Option<String>,
+    filtering: bool,
+    filter_area: Rect,
     state: ListState,
     status: String,
     help: bool,
@@ -405,12 +412,13 @@ struct Picker {
     divider: Option<Divider>,
     dragging: Option<SplitAxis>,
     list_width: Option<u16>,
+    host_width: u16,
     detail_height: Option<u16>,
     list_area: Rect,
     view_area: Rect,
     view_offset: usize,
     focused_view: Option<usize>,
-    last_click: Option<(usize, Instant)>,
+    last_click: Option<(ClickTarget, Instant)>,
 }
 
 impl Picker {
@@ -423,6 +431,13 @@ impl Picker {
             })
             .collect::<Vec<_>>();
         let mut state = ListState::default();
+        let host_width = rows
+            .iter()
+            .map(|row| Line::raw(row.name.as_str()).width() + usize::from(row.console.is_err()) * 2)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(3);
+        let host_width = u16::try_from(host_width).unwrap_or(u16::MAX);
         if !rows.is_empty() {
             state.select(Some(0));
         }
@@ -434,7 +449,8 @@ impl Picker {
         Self {
             rows,
             filter: String::new(),
-            filter_before: None,
+            filtering: true,
+            filter_area: Rect::default(),
             state,
             status,
             help: false,
@@ -444,6 +460,7 @@ impl Picker {
             divider: None,
             dragging: None,
             list_width: None,
+            host_width,
             detail_height: None,
             list_area: Rect::default(),
             view_area: Rect::default(),
@@ -499,6 +516,7 @@ impl Picker {
     }
 
     fn toggle_focus(&mut self) {
+        self.filtering = false;
         self.focused_view = (self.focused_view.is_none()
             && self
                 .selected()
@@ -510,16 +528,31 @@ impl Picker {
         self.focused_view.map_or(OpenView::Default, OpenView::View)
     }
 
+    fn double_click(&mut self, target: ClickTarget) -> bool {
+        let now = Instant::now();
+        if self.last_click.take().is_some_and(|(previous, time)| {
+            previous == target && now.duration_since(time) < Duration::from_millis(400)
+        }) {
+            return true;
+        }
+        self.last_click = Some((target, now));
+        false
+    }
+
     /// A double click activates a row. All other mouse gestures stay in the picker.
     fn mouse(&mut self, event: MouseEvent) -> Option<OpenView> {
         let point = Position::new(event.column, event.row);
-        if self.filter_before.is_some() {
-            return None;
-        }
         if self.help {
             if event.kind == MouseEventKind::Down(MouseButton::Left) {
                 self.help = false;
             }
+            return None;
+        }
+        if self.filter_area.contains(point) && event.kind == MouseEventKind::Down(MouseButton::Left)
+        {
+            self.focused_view = None;
+            self.filtering = true;
+            self.last_click = None;
             return None;
         }
         if event.kind == MouseEventKind::Up(MouseButton::Left) && self.dragging.take().is_some() {
@@ -547,10 +580,13 @@ impl Picker {
             }
         }
         if self.view_area.contains(point) && event.kind == MouseEventKind::Down(MouseButton::Left) {
+            let host = self.selected()?;
             let index = self.view_offset + usize::from(point.y - self.view_area.y);
-            self.last_click = None;
             self.focused_view = Some(index);
-            return Some(OpenView::View(index));
+            self.filtering = false;
+            return self
+                .double_click(ClickTarget::View { host, view: index })
+                .then_some(OpenView::View(index));
         }
         if !self.list_area.contains(point) {
             if matches!(
@@ -577,15 +613,11 @@ impl Picker {
                     return None;
                 };
                 self.focused_view = None;
+                self.filtering = false;
                 self.state.select(Some(row));
-                let now = Instant::now();
-                if self.last_click.take().is_some_and(|(previous, time)| {
-                    previous == index && now.duration_since(time) < Duration::from_millis(400)
-                }) {
-                    return Some(OpenView::Default);
-                }
-                self.last_click = Some((index, now));
-                return None;
+                return self
+                    .double_click(ClickTarget::Host(index))
+                    .then_some(OpenView::Default);
             }
             _ => return None,
         }
@@ -594,45 +626,22 @@ impl Picker {
     }
 
     fn draw(&mut self, f: &mut ratatui::Frame, keys: &Keys) {
-        let area = f.area();
-        let chrome = u16::from(area.height >= 3);
-        let footer = u16::from(!self.status.is_empty() && area.height >= 4);
-        let [header, body, status] = Layout::vertical([
-            Constraint::Length(chrome),
-            Constraint::Min(0),
-            Constraint::Length(footer),
-        ])
-        .areas(area);
+        let body = f.area();
         let visible = self.visible();
         self.list_area = Rect::default();
         self.view_area = Rect::default();
         self.view_offset = 0;
         self.divider = None;
-        f.render_widget(
-            Line::from(vec![
-                Span::raw(" Console").bold().cyan(),
-                Span::raw(format!(" {}/{}", visible.len(), self.rows.len())).dim(),
-                Span::raw(if self.read_only { "  read-only" } else { "" }).yellow(),
-                Span::raw(if self.filter_before.is_none() && !self.filter.is_empty() {
-                    format!("  Filter: {}", self.filter)
-                } else {
-                    String::new()
-                })
-                .dim(),
-            ]),
-            header,
-        );
+        self.filter_area = Rect::default();
 
         let selected = self.selected();
         let side = body.width >= 76 || (body.height < 12 && body.width >= 34);
         let stacked = !side && body.height >= 12;
-        let (list_area, details, separator) = if selected.is_none() {
-            (body, None, Borders::NONE)
-        } else if side {
+        let (host_area, details, separator) = if side {
             let width = self
                 .list_width
-                .unwrap_or(body.width.saturating_mul(3) / 5)
-                .clamp(12, body.width - 12);
+                .unwrap_or(self.host_width)
+                .clamp(8, body.width - 12);
             let [list, detail] =
                 Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(body);
             self.divider = Some(Divider {
@@ -645,7 +654,9 @@ impl Picker {
             let preferred = selected
                 .and_then(|i| self.rows[i].console.as_ref().ok())
                 .map_or(4, |c| {
-                    2 + c.views.len() as u16 + u16::from(c.description.is_some())
+                    3 + c.views.len() as u16
+                        + u16::from(c.description.is_some())
+                        + u16::from(c.read_only)
                 });
             let height = self
                 .detail_height
@@ -667,6 +678,23 @@ impl Picker {
         } else {
             (body, None, Borders::NONE)
         };
+        let [list_area, status, filter_box] = Layout::vertical([
+            Constraint::Min(0),
+            Constraint::Length(u16::from(!self.status.is_empty() && host_area.height >= 3)),
+            Constraint::Length(if host_area.height >= 4 { 2 } else { 1 }),
+        ])
+        .areas(host_area);
+        let filter = if filter_box.height == 2 {
+            let separator = Block::new()
+                .borders(Borders::TOP)
+                .border_style(Style::new().fg(Color::DarkGray));
+            let input = separator.inner(filter_box);
+            f.render_widget(separator, filter_box);
+            input
+        } else {
+            filter_box
+        };
+        self.filter_area = filter;
         if self.help {
             let rows = std::iter::once(("switch panes", "Tab, Shift+Tab".to_string()))
                 .chain(keys.help())
@@ -727,36 +755,40 @@ impl Picker {
                 match &row.console {
                     Ok(c) => {
                         let available = inner.height.saturating_sub(c.views.len() as u16);
-                        let heading = available.min(1 + u16::from(c.description.is_some()));
+                        let heading = available.min(2 + u16::from(c.description.is_some()));
                         let [header, views, footer] = Layout::vertical([
                             Constraint::Length(heading),
                             Constraint::Length(c.views.len() as u16),
                             Constraint::Min(0),
                         ])
                         .areas(inner);
-                        let mut title = vec![
-                            Span::raw(row.name.as_str()).bold().fg(
-                                if self.focused_view.is_some() {
-                                    Color::Cyan
-                                } else {
-                                    Color::Reset
-                                },
-                            ),
-                            Span::raw("   "),
-                        ];
+                        let name = Span::raw(row.name.as_str()).bold().fg(Color::Cyan);
+                        let provider_colour = crate::icons::palette(c.kind).0;
+                        let mut provider = Vec::new();
                         if self.icons {
-                            title.push(
-                                Span::raw(crate::icons::glyph(c.kind))
-                                    .fg(crate::icons::palette(c.kind).0),
-                            );
-                            title.push(Span::raw(" "));
+                            provider
+                                .push(Span::raw(crate::icons::glyph(c.kind)).fg(provider_colour));
+                            provider.push(Span::raw(" "));
                         }
-                        title.push(Span::raw(c.kind.as_str()).dim());
-                        let heading = vec![
-                            Line::from(title),
-                            Line::from(c.description.as_deref().unwrap_or_default()).dim(),
-                        ];
-                        f.render_widget(Paragraph::new(heading), header);
+                        provider.push(Span::raw(c.kind.as_str()).fg(provider_colour));
+                        let mut summary = vec![Span::raw("Host   ").dim(), name];
+                        let mut metadata = Vec::new();
+                        if heading < 2 {
+                            summary.push(Span::raw("   "));
+                            summary.extend(provider);
+                            metadata.push(Line::from(summary));
+                        } else {
+                            metadata.push(Line::from(summary));
+                            provider.insert(0, Span::raw("Type   ").dim());
+                            metadata.push(Line::from(provider));
+                        }
+                        if let Some(description) = &c.description {
+                            metadata.push(Line::from(vec![
+                                Span::raw("Note   ").dim(),
+                                Span::raw(description.as_str()),
+                            ]));
+                        }
+                        f.render_widget(Paragraph::new(metadata), header);
                         self.view_area = views;
                         self.view_offset = self.focused_view.map_or(0, |index| {
                             (index + 1).saturating_sub(usize::from(views.height))
@@ -786,7 +818,10 @@ impl Picker {
                         f.render_widget(Paragraph::new(lines), views);
                         if c.read_only {
                             f.render_widget(
-                                Paragraph::new(Line::from("Read-only").yellow()),
+                                Line::from(vec![
+                                    Span::raw("Access ").dim(),
+                                    Span::raw("read-only").yellow(),
+                                ]),
                                 footer,
                             );
                         }
@@ -803,9 +838,92 @@ impl Picker {
             }
         }
         f.render_widget(Line::from(self.status.as_str()).yellow(), status);
-        if self.filter_before.is_some() && !area.is_empty() {
-            let width = area.width.min(50);
-            let height = area.height.min(3);
+        let tail = self
+            .filter
+            .chars()
+            .rev()
+            .take(usize::from(filter.width.saturating_sub(3)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<String>();
+        f.render_widget(
+            Line::from(vec![
+                if self.filtering {
+                    Span::raw("❯ ").cyan()
+                } else {
+                    Span::raw("❯ ").dim()
+                },
+                Span::raw(tail),
+                Span::raw(if self.filtering { "▏" } else { "" }),
+            ]),
+            filter,
+        );
+    }
+}
+
+fn is_interrupt(key: KeyEvent) -> bool {
+    key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL
+}
+
+fn target_uri(input: &str) -> String {
+    if input.contains("://") {
+        input.to_owned()
+    } else {
+        format!("vnc://{input}")
+    }
+}
+
+fn new_target(config: &Config, input: &str) -> Result<Console> {
+    let input = input.trim();
+    anyhow::ensure!(!input.is_empty(), "Enter a host or console URI.");
+    let uri = target_uri(input);
+    let url = url::Url::parse(&uri).map_err(|_| anyhow::anyhow!("Invalid host or console URI."))?;
+    anyhow::ensure!(
+        url.password().is_none(),
+        "Enter credentials only when prompted."
+    );
+    anyhow::ensure!(
+        url.query_pairs().all(|(key, _)| matches!(
+            key.as_ref(),
+            "cloud" | "profile" | "views" | "allow_remote" | "read_only" | "view_only"
+        )),
+        "Use cloud, profile, views, allow_remote, read_only or view_only in the URI query."
+    );
+    let mut args = crate::OpenArgs::default();
+    if url.scheme() == "https" {
+        args.kind = Some(console_core::config::Kind::Pikvm);
+    }
+    if args.kind.is_some() {
+        anyhow::ensure!(
+            url.username().is_empty() && url.query().is_none(),
+            "Enter the PiKVM HTTPS origin without credentials or options."
+        );
+    }
+    crate::adhoc::resolve(config, &uri, &args).map_err(|err| {
+        if format!("{err:#}").contains("set allow_remote") {
+            anyhow::anyhow!("Add ?allow_remote=true to explicitly allow unencrypted remote VNC.")
+        } else {
+            anyhow::anyhow!("Check the host, protocol, port and connection options.")
+        }
+    })
+}
+
+fn new_connection(
+    screen: &mut Screen,
+    picker: &mut Picker,
+    keys: &Keys,
+    config: &Config,
+) -> Result<Option<Console>> {
+    let _paste = BracketedPaste::enable(true);
+    let mut target = String::new();
+    let mut message = "Host or URI (vnc://, rdp://, oci://, openstack://, https://)".to_owned();
+    loop {
+        screen.terminal().draw(|f| {
+            picker.draw(f, keys);
+            let area = f.area();
+            let width = area.width.min(64);
+            let height = area.height.min(5);
             let dialog = Rect::new(
                 area.x + (area.width - width) / 2,
                 area.y + (area.height - height) / 2,
@@ -814,18 +932,16 @@ impl Picker {
             );
             f.render_widget(Clear, dialog);
             let border = Block::bordered()
-                .title(" Search ")
+                .title(" New connection ")
                 .border_style(Style::new().fg(Color::Cyan));
-            let input = if height == 3 {
-                border.inner(dialog)
+            let input = if height >= 3 {
+                let inner = border.inner(dialog);
+                f.render_widget(border, dialog);
+                inner
             } else {
                 dialog
             };
-            if height == 3 {
-                f.render_widget(border, dialog);
-            }
-            let tail = self
-                .filter
+            let tail = target
                 .chars()
                 .rev()
                 .take(usize::from(input.width.saturating_sub(1)))
@@ -833,13 +949,59 @@ impl Picker {
                 .into_iter()
                 .rev()
                 .collect::<String>();
-            f.render_widget(Line::from(format!("{tail}▏")), input);
+            f.render_widget(
+                Paragraph::new(vec![
+                    Line::from(format!("{tail}▏")),
+                    Line::from(message.as_str()).dim(),
+                    Line::from("Enter open   Esc cancel").dim(),
+                ]),
+                input,
+            );
+        })?;
+        match event::read()? {
+            Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+                if keys.is(Action::Quit, key) || is_interrupt(key) {
+                    return Err(console_core::terminal::Quit.into());
+                }
+                match key.code {
+                    KeyCode::Esc => return Ok(None),
+                    KeyCode::Enter => match new_target(config, &target) {
+                        Ok(console) => return Ok(Some(console)),
+                        Err(error) => message = error.to_string(),
+                    },
+                    KeyCode::Backspace => {
+                        target.pop();
+                    }
+                    KeyCode::Char(c)
+                        if !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                            && !c.is_control()
+                            && target.len() < 4096 =>
+                    {
+                        target.push(c)
+                    }
+                    _ => {}
+                }
+            }
+            Event::Paste(text) => {
+                let text = text.trim();
+                if !text.chars().any(char::is_control)
+                    && target.len().saturating_add(text.len()) <= 4096
+                {
+                    let candidate = format!("{target}{text}");
+                    if url::Url::parse(&target_uri(&candidate))
+                        .is_ok_and(|url| url.password().is_some())
+                    {
+                        message = "Enter credentials only when prompted.".into();
+                    } else {
+                        target = candidate;
+                    }
+                }
+            }
+            _ => {}
         }
     }
-}
-
-fn is_interrupt(key: KeyEvent) -> bool {
-    key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL
 }
 
 /// The picker: choose a console and open it; back to the list afterwards.
@@ -849,6 +1011,7 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let mut screen = Screen::enter();
     'picker: loop {
         screen.terminal().draw(|f| picker.draw(f, &keys))?;
+        let mut temporary = None;
         let action = match event::read()? {
             Event::Mouse(mouse) => picker.mouse(mouse),
             Event::Key(k) if k.kind == KeyEventKind::Press => {
@@ -870,14 +1033,35 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     }
                     continue;
                 }
-                if picker.filter_before.is_some() {
+                if keys.is(Action::NewConnection, k) {
+                    let Some(console) = new_connection(&mut screen, &mut picker, &keys, &config)?
+                    else {
+                        continue;
+                    };
+                    temporary = Some(console);
+                    Some(OpenView::Default)
+                } else if keys.is(Action::Filter, k) {
+                    picker.focused_view = None;
+                    picker.filtering = true;
+                    picker.status.clear();
+                    continue;
+                } else if keys.is(Action::Help, k) {
+                    picker.help_scroll = 0;
+                    picker.help = true;
+                    continue;
+                } else if picker.filtering
+                    && !matches!(
+                        k.code,
+                        KeyCode::Enter
+                            | KeyCode::Tab
+                            | KeyCode::BackTab
+                            | KeyCode::Up
+                            | KeyCode::Down
+                    )
+                {
                     match k.code {
-                        KeyCode::Enter => {
-                            picker.filter_before = None;
-                        }
-                        KeyCode::Esc => {
-                            picker.filter = picker.filter_before.take().unwrap_or_default();
-                        }
+                        KeyCode::Esc if picker.filter.is_empty() => break,
+                        KeyCode::Esc => picker.filter.clear(),
                         KeyCode::Backspace => {
                             picker.filter.pop();
                         }
@@ -888,60 +1072,55 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                         {
                             picker.filter.push(c);
                         }
-                        _ => {}
+                        _ => continue,
                     }
                     picker
                         .state
                         .select((!picker.visible().is_empty()).then_some(0));
                     continue;
-                }
-                if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
-                    picker.toggle_focus();
-                    continue;
-                }
-                if keys.is(Action::Back, k) {
-                    break;
-                } else if keys.is(Action::Down, k) {
-                    picker.step(1);
-                    continue;
-                } else if keys.is(Action::Up, k) {
-                    picker.step(-1);
-                    continue;
-                } else if keys.is(Action::First, k) {
-                    picker.step(isize::MIN / 2);
-                    continue;
-                } else if keys.is(Action::Last, k) {
-                    picker.step(isize::MAX / 2);
-                    continue;
-                } else if keys.is(Action::Filter, k) {
-                    picker.focused_view = None;
-                    picker.filter_before = Some(picker.filter.clone());
-                    picker.status.clear();
-                    continue;
-                } else if keys.is(Action::Help, k) {
-                    picker.focused_view = None;
-                    picker.help_scroll = 0;
-                    picker.help = true;
-                    continue;
-                } else if keys.is(Action::Open, k) {
-                    Some(picker.open_focused())
-                } else if keys.is(Action::Graphical, k) {
-                    Some(OpenView::Graphical)
-                } else if keys.is(Action::Text, k) {
-                    Some(OpenView::Text)
                 } else {
-                    continue;
+                    if matches!(k.code, KeyCode::Tab | KeyCode::BackTab) {
+                        picker.toggle_focus();
+                        continue;
+                    }
+                    if keys.is(Action::Back, k) {
+                        break;
+                    } else if keys.is(Action::Down, k) {
+                        picker.step(1);
+                        continue;
+                    } else if keys.is(Action::Up, k) {
+                        picker.step(-1);
+                        continue;
+                    } else if keys.is(Action::First, k) {
+                        picker.step(isize::MIN / 2);
+                        continue;
+                    } else if keys.is(Action::Last, k) {
+                        picker.step(isize::MAX / 2);
+                        continue;
+                    } else if keys.is(Action::Open, k) {
+                        Some(picker.open_focused())
+                    } else if keys.is(Action::Graphical, k) {
+                        Some(OpenView::Graphical)
+                    } else if keys.is(Action::Text, k) {
+                        Some(OpenView::Text)
+                    } else {
+                        continue;
+                    }
                 }
             }
             _ => continue,
         };
         let Some(action) = action else { continue };
-        let Some(i) = picker.selected() else { continue };
-        let mut console = match &picker.rows[i].console {
-            Ok(c) => c.clone(),
-            Err(e) => {
-                picker.status = format!("{}: {e}", picker.rows[i].name);
-                continue;
+        let mut console = if let Some(console) = temporary {
+            console
+        } else {
+            let Some(i) = picker.selected() else { continue };
+            match &picker.rows[i].console {
+                Ok(c) => c.clone(),
+                Err(e) => {
+                    picker.status = format!("{}: {e}", picker.rows[i].name);
+                    continue;
+                }
             }
         };
         if picker.read_only {
@@ -1044,6 +1223,23 @@ fn force_read_only(console: &mut Console) {
 mod tests {
     use super::*;
     use console_core::config::ViewKind;
+
+    #[test]
+    fn new_connection_resolves_ephemeral_targets_and_rejects_credentials() {
+        let config = Config::default();
+        let vnc = new_target(&config, "127.0.0.1:5901").unwrap();
+        assert_eq!(vnc.kind, console_core::config::Kind::Vnc);
+        assert_eq!(vnc.views[0].kind, ViewKind::Vnc);
+        let rdp = new_target(&config, "rdp://user@example.com:3390").unwrap();
+        assert_eq!(rdp.views[0].kind, ViewKind::Rdp);
+        assert!(config.consoles.is_empty());
+        let error = new_target(&config, "rdp://user:fixture-value@example.com")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, "Enter credentials only when prompted.");
+        assert!(new_target(&config, "rdp://example.com?password_command=fixture-value").is_err());
+        assert!(new_target(&config, "vnc://example.com?allow_remote=true").is_ok());
+    }
 
     fn config() -> Config {
         Config::parse(
@@ -1184,15 +1380,20 @@ host = "10.9.9.9"
         assert_eq!(picker.open_focused(), OpenView::View(1));
         picker.toggle_focus();
         assert_eq!(picker.open_focused(), OpenView::Default);
-        assert_eq!(
-            picker.mouse(MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: picker.view_area.x,
-                row: picker.view_area.y + 1,
-                modifiers: KeyModifiers::NONE,
-            }),
-            Some(OpenView::View(1))
-        );
+        let first = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: picker.view_area.x,
+            row: picker.view_area.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let second = MouseEvent {
+            row: first.row + 1,
+            ..first
+        };
+        assert_eq!(picker.mouse(first), None);
+        assert_eq!(picker.mouse(second), None);
+        assert_eq!(picker.open_focused(), OpenView::View(1));
+        assert_eq!(picker.mouse(second), Some(OpenView::View(1)));
     }
 
     #[test]
@@ -1207,8 +1408,12 @@ host = "10.9.9.9"
             assert!(!picker.list_area.is_empty() && !picker.view_area.is_empty());
             if side {
                 assert!(picker.view_area.x >= picker.list_area.right());
+                assert_eq!(picker.list_area.width, picker.host_width.max(8));
+                assert_eq!(picker.filter_area.right(), picker.list_area.right());
+                assert_eq!(picker.filter_area.bottom(), height);
+                assert!(picker.filter_area.right() <= picker.view_area.x);
             } else {
-                assert!(picker.view_area.y >= picker.list_area.bottom());
+                assert!(picker.view_area.y >= picker.filter_area.bottom());
             }
         }
         let mut terminal = ratatui::Terminal::new(TestBackend::new(28, 8)).unwrap();
@@ -1239,7 +1444,7 @@ host = "10.9.9.9"
             };
             let moved = match divider.axis {
                 SplitAxis::Columns => MouseEvent {
-                    column: start.column - 5,
+                    column: start.column + 5,
                     ..start
                 },
                 SplitAxis::Rows => MouseEvent {

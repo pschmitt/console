@@ -117,16 +117,25 @@ that do not check out marked as invalid.
 | `↑`, `↓`, then `Enter` in the views pane | Select and open a specific view |
 | `v` | Open its graphical view |
 | `s` | Open its text view |
-| `/`, `Ctrl+P` | Open the search dialog (`Enter` applies the filter, `Esc` cancels) |
-| `q`, `Esc`, `Ctrl+C` | Quit |
+| `Ctrl+P` | Focus the filter field below the host list |
+| `Ctrl+N` | Open a one-off connection |
+| `q` outside the filter, `Esc` with an empty filter, `Ctrl+C` | Quit |
 | `Shift+Alt+Q` | Quit Console from the picker or a console view |
 | `?` | Show the current key bindings |
 
-Click a host to select it, double-click it to open its default view, or click
-a view in the views pane to open that view. The picker puts the panels side by
+Click a host or view to select it. Double-click a host to open its default
+view or double-click a view to open it directly. The picker puts the panels side by
 side in short terminals and lets Tab switch panels when only one fits.
-Drag the divider to resize the panes. The selected-console pane shows the
-provider type. Press `?` to see the key guide.
+The host list fits its names by default. Drag the divider to resize the panes.
+The selected-console pane shows the
+provider type. The filter field starts focused and narrows the list as you
+type. Use the arrow keys and Enter to open a match. Esc clears the filter.
+Press `?` to see the key guide.
+
+For a one-off connection, enter a host or `host:port` for VNC, or a URI such
+as `rdp://example.com`, `oci://web-1`, or `openstack://web-1?cloud=lab`.
+Use an HTTPS origin for PiKVM. Enter connects and Esc closes the dialog.
+For unencrypted remote VNC, explicitly add `?allow_remote=true`.
 
 OCI serial and OpenStack log views stay inside the picker terminal.
 `console tui --read-only` opens consoles that support read-only mode.
