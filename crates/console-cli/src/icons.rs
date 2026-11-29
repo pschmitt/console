@@ -29,11 +29,11 @@ pub fn label(kind: Kind, enabled: bool) -> String {
 /// Shared provider palette, with its SGR foreground codes for the CLI table.
 pub fn palette(kind: Kind) -> (Color, &'static str) {
     match kind {
-        Kind::Openstack => (Color::LightBlue, "94"),
-        Kind::Oci => (Color::LightRed, "91"),
-        Kind::Pikvm => (Color::LightMagenta, "95"),
-        Kind::Rdp => (Color::LightGreen, "92"),
+        Kind::Openstack => (Color::Rgb(236, 25, 68), "38;2;236;25;68"),
+        Kind::Oci => (Color::Rgb(199, 70, 52), "38;2;199;70;52"),
+        Kind::Pikvm => (Color::Reset, "39"), // PiKVM uses a monochrome mark.
+        Kind::Rdp => (Color::Rgb(0, 120, 212), "38;2;0;120;212"),
         Kind::Vnc => (Color::Cyan, "36"),
-        Kind::Command => (Color::LightYellow, "93"),
+        Kind::Command => (Color::LightGreen, "92"),
     }
 }

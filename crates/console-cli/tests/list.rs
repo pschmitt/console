@@ -23,11 +23,11 @@ fn provider_colors_apply_only_to_icons_in_the_table() {
         String::from_utf8(out.stdout).unwrap()
     };
 
-    assert!(listing(&[], "1").contains("\x1b[94m\u{e856}\x1b[0m openstack"));
+    assert!(listing(&[], "1").contains("\x1b[38;2;236;25;68m\u{e856}\x1b[0m openstack"));
     assert!(listing(&[], "1").contains("\x1b[33m (ro)"));
     let without_icons = listing(&[], "0");
     assert!(without_icons.contains("  openstack  "));
-    assert!(!without_icons.contains("\x1b[94m"));
+    assert!(!without_icons.contains("\x1b[38;2;236;25;68m"));
     assert_eq!(listing(&["--names"], "1"), "web\n");
     let json = listing(&["--json"], "1");
     assert!(json.starts_with("{\"name\":\"web\",\"type\":\"openstack\","));
