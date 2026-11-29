@@ -656,7 +656,7 @@ impl Picker {
             let preferred = selected
                 .and_then(|i| self.rows[i].console.as_ref().ok())
                 .map_or(4, |c| {
-                    3 + c.views.len() as u16
+                    4 + c.views.len() as u16
                         + u16::from(c.description.is_some())
                         + u16::from(c.read_only)
                 });
@@ -757,9 +757,12 @@ impl Picker {
                 match &row.console {
                     Ok(c) => {
                         let available = inner.height.saturating_sub(c.views.len() as u16);
-                        let heading = available.min(2 + u16::from(c.description.is_some()));
-                        let [header, views, footer] = Layout::vertical([
+                        let section_height = u16::from(available >= 3);
+                        let heading = (available - section_height)
+                            .min(2 + u16::from(c.description.is_some()));
+                        let [header, section, views, footer] = Layout::vertical([
                             Constraint::Length(heading),
+                            Constraint::Length(section_height),
                             Constraint::Length(c.views.len() as u16),
                             Constraint::Min(0),
                         ])
@@ -791,6 +794,7 @@ impl Picker {
                             ]));
                         }
                         f.render_widget(Paragraph::new(metadata), header);
+                        f.render_widget(Line::from("Available connections").bold(), section);
                         self.view_area = views;
                         self.view_offset = self.focused_view.map_or(0, |index| {
                             (index + 1).saturating_sub(usize::from(views.height))
@@ -801,11 +805,18 @@ impl Picker {
                             .enumerate()
                             .skip(self.view_offset)
                             .map(|(i, view)| {
+                                use console_core::config::ViewKind;
                                 let line = Line::from(vec![
-                                    Span::raw(if i == 0 { "● " } else { "○ " }).cyan(),
-                                    Span::raw(view.kind.as_str()),
-                                    if i == 0 {
-                                        Span::raw("   default").dim()
+                                    Span::raw("  • ").cyan(),
+                                    Span::raw(match view.kind {
+                                        ViewKind::Vnc => "VNC",
+                                        ViewKind::Rdp => "RDP",
+                                        ViewKind::Serial => "Serial",
+                                        ViewKind::Log => "Console log",
+                                        ViewKind::Auto => "Serial or log",
+                                    }),
+                                    if i == 0 && c.views.len() > 1 {
+                                        Span::raw("  (default)").dim()
                                     } else {
                                         Span::raw("")
                                     },
@@ -1331,6 +1342,9 @@ host = "10.9.9.9"
                 .collect::<String>();
             if w >= 65 {
                 assert!(rendered.contains("the lab desktop"), "{rendered}");
+                assert!(rendered.contains("Available connections"), "{rendered}");
+                assert!(rendered.contains("• VNC"), "{rendered}");
+                assert!(!rendered.contains("(default)"), "{rendered}");
                 assert!(!rendered.contains("openstack"), "{rendered}");
             }
         }
