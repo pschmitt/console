@@ -12,6 +12,7 @@
 <p align="center">
   <a href="https://github.com/pschmitt/console/actions/workflows/test.yaml"><img src="https://github.com/pschmitt/console/actions/workflows/test.yaml/badge.svg" alt="test"></a>
   <a href="https://github.com/pschmitt/console/actions/workflows/lint.yaml"><img src="https://github.com/pschmitt/console/actions/workflows/lint.yaml/badge.svg" alt="lint"></a>
+  <a href="https://build.brkn.lol/badge/console"><img src="https://build.brkn.lol/badge/console.svg" alt="circus"></a>
 </p>
 
 Every cloud and every lab has its own way to reach a machine's console:
