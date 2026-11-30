@@ -255,9 +255,13 @@ Every other setting of the type applies to the consoles found (`cloud`,
 `profile`, `views`, `identity`, ...), and so does `[defaults]`.
 
 - A console is named after the server or instance; characters a name cannot
-  have become `-`. When several share a name, each gets `@SECTION`.
-- A `[consoles.NAME]` entry that names a discovered server (by `server` or
-  `instance`, or its own name) in the same cloud or profile wins.
+  have become `-`. When different ones share a name, each gets `@SECTION`.
+- No server is listed twice, so written-down consoles and discovery mix. A
+  `[consoles.NAME]` entry of the same type wins over the discovered server it
+  names (by `server` or `instance`, or its own name) and shows its details.
+  A name only matches within the same cloud or profile (or when one side sets
+  none); an ID or OCID always matches. A server that several sections find is
+  taken from the first one by name.
 - Deleted servers are left out, stopped ones are listed.
 - OCI instances are found with a resource search, which covers the region of
   the profile.

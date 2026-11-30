@@ -395,7 +395,9 @@ fn console_name(name: &str) -> String {
     word.trim_start_matches('-').to_string()
 }
 
-/// Is ENTRY (the console called NAME) the host HOST of SOURCE?
+/// Is ENTRY (the console called NAME) the host HOST of SOURCE? An ID says so
+/// by itself; a name only within the same cloud or profile, where one that is
+/// not set on either side counts as the same.
 fn same_host(name: &str, entry: &Entry, source: &Source, host: &Host, defaults: &Entry) -> bool {
     if entry.kind != Some(source.kind) {
         return false;
@@ -407,33 +409,37 @@ fn same_host(name: &str, entry: &Entry, source: &Source, host: &Host, defaults: 
         .entry
         .clone()
         .with_defaults(&defaults.clone().only_for(source.kind));
+    let agree = |a: Option<&String>, b: Option<&String>| a.is_none() || b.is_none() || a == b;
     let (target, same_account) = match source.kind {
         Kind::Openstack => (
             entry.server.as_deref(),
-            entry.cloud == found.cloud
-                && entry
-                    .project_id
-                    .as_ref()
-                    .is_none_or(|p| host.project.as_ref().is_none_or(|h| h == p)),
+            agree(entry.cloud.as_ref(), found.cloud.as_ref())
+                && agree(entry.project_id.as_ref(), host.project.as_ref()),
         ),
-        _ => (entry.instance.as_deref(), entry.profile == found.profile),
+        _ => (
+            entry.instance.as_deref(),
+            agree(entry.profile.as_ref(), found.profile.as_ref()),
+        ),
     };
     let target = target.unwrap_or(name);
-    same_account && (target == host.name || target == host.id)
+    target == host.id || (same_account && target == host.name)
 }
 
 /// CONFIG with the cached hosts added as consoles, and what is known about
-/// each console. A console of the configuration wins over a host it names.
+/// each console. No host is listed twice: a console of the configuration wins
+/// over a host it names, and the first section (by name) over later ones.
 pub fn apply(config: &Config, cache: &Cache) -> (Config, BTreeMap<String, Info>) {
     let mut out = config.clone();
     let mut info = BTreeMap::new();
     let mut new = Vec::new();
+    // Server IDs and instance OCIDs are unique, whoever reports them.
+    let mut reported = BTreeSet::new();
     for (source_name, source) in &config.discover {
         let Some(cached) = cache.current(config, source_name, source) else {
             continue;
         };
         for host in &cached.hosts {
-            if !source.wants(&host.name) {
+            if !source.wants(&host.name) || !reported.insert((source.kind.as_str(), &host.id)) {
                 continue;
             }
             let known = Info {
@@ -620,6 +626,36 @@ cloud = "staging"
         use std::os::unix::fs::PermissionsExt as _;
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0);
+    }
+
+    #[test]
+    fn no_host_is_listed_twice() {
+        let config = config(
+            r#"
+[consoles.by-name]
+type = "openstack"
+server = "web"
+
+[consoles.by-id]
+type = "openstack"
+cloud = "other"
+server = "id-db"
+
+[discover.a]
+type = "openstack"
+cloud = "prod"
+
+[discover.b]
+type = "openstack"
+cloud = "prod"
+"#,
+        );
+        let hosts: &[(&str, &str)] = &[("web", "id-web"), ("db", "id-db"), ("new", "id-new")];
+        let cache = cache(&config, &[("a", hosts), ("b", hosts)]);
+        let (out, info) = apply(&config, &cache);
+        assert!(out.names().eq(["by-id", "by-name", "new"]));
+        assert_eq!(info.len(), 3);
+        assert_eq!(info["new"].source, "a");
     }
 
     #[test]
