@@ -15,5 +15,18 @@
     "schedule": [
       "on monday"
     ]
-  }
+  },
+  "packageRules": [
+    {
+      "description": "IronRDP's crates and x509-cert only build when they move together",
+      "matchManagers": [
+        "cargo"
+      ],
+      "matchPackageNames": [
+        "ironrdp**",
+        "x509-cert"
+      ],
+      "groupName": "ironrdp"
+    }
+  ]
 }
