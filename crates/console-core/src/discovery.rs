@@ -614,6 +614,50 @@ pub fn apply(config: &Config, cache: &Cache) -> (Config, BTreeMap<String, Info>)
     (out, info)
 }
 
+/// A configuration that lists the servers of one OpenStack project and
+/// nothing else: CONFIG's consoles and `[discover]` sections are left out.
+/// PROJECT is a name or an ID. CLOUD defaults to `$OS_CLOUD`, else the one of
+/// CONFIG's OpenStack discovery or defaults. Settings of such a section (views,
+/// ...), preferably one for the same cloud, apply to the consoles.
+pub fn project_config(config: &Config, cloud: Option<&str>, project: &str) -> Result<Config> {
+    if project.is_empty() || project == "*" || project.starts_with('-') {
+        bail!("give the name or the ID of one OpenStack project");
+    }
+    let cloud = cloud
+        .map(str::to_string)
+        .or_else(|| std::env::var("OS_CLOUD").ok().filter(|c| !c.is_empty()));
+    let sections = || {
+        config
+            .discover
+            .values()
+            .filter(|s| s.kind == Kind::Openstack)
+    };
+    let mut entry = sections()
+        .find(|s| cloud.is_some() && s.entry.cloud == cloud)
+        .or_else(|| sections().next())
+        .map_or_else(Entry::default, |s| s.entry.clone());
+    entry.kind = Some(Kind::Openstack);
+    entry.cloud = cloud
+        .or(entry.cloud)
+        .or_else(|| config.defaults.cloud.clone());
+    entry.project_id = None;
+    // The project tells the cached answers apart.
+    let name = match &entry.cloud {
+        Some(cloud) => format!("{cloud}/{project}"),
+        None => project.to_string(),
+    };
+    let mut source = Source::of(entry);
+    source.projects = vec![project.to_string()];
+    let mut defaults = config.defaults.clone();
+    defaults.project_id = None;
+    Ok(Config {
+        defaults,
+        consoles: BTreeMap::new(),
+        discover: BTreeMap::from([(name, source)]),
+        tui: config.tui.clone(),
+    })
+}
+
 /// A fake provider client for tests, ready to be run.
 #[cfg(test)]
 pub(crate) fn fake_client(path: &Path, body: &str) {
@@ -754,6 +798,23 @@ cloud = "staging"
         });
         assert!(answer.result.is_err());
         assert!(started.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn one_project_is_listed_without_the_rest_of_the_configuration() {
+        let config = config(TWO);
+        let one = project_config(&config, Some("staging"), "lab").unwrap();
+        assert!(one.consoles.is_empty());
+        assert!(one.discover.keys().eq(["staging/lab"]));
+        let source = &one.discover["staging/lab"];
+        assert_eq!(source.projects, ["lab"]);
+        assert_eq!(source.entry.cloud.as_deref(), Some("staging"));
+        // The settings come from the section of that cloud.
+        let other = project_config(&config, Some("prod"), "lab").unwrap();
+        assert!(other.discover["prod/lab"].entry.views.is_some());
+        let answers = cache(&one, &[("staging/lab", &[("db", "id")])]);
+        assert!(apply(&one, &answers).0.names().eq(["db"]));
+        assert!(project_config(&config, None, "*").is_err());
     }
 
     #[test]

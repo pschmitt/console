@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `--os-project` (with `--os-cloud`) to list the servers of one OpenStack project in the picker, ignoring the configured consoles.
+
 - Fix discovery using up the CPU: run at most two provider clients, at the lowest priority, and stop them when the picker closes.
 
 - Add a global search view on `Ctrl+O`: hosts the picker does not list, from every cloud in `clouds.yaml`, all their projects and every OCI profile.

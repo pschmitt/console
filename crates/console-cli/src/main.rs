@@ -34,6 +34,8 @@ struct Cli {
     command: Option<Cmd>,
     #[command(flatten)]
     open: OpenArgs,
+    #[command(flatten)]
+    project: ProjectArgs,
 }
 
 #[derive(Subcommand, Debug)]
@@ -120,8 +122,22 @@ struct LsArgs {
     refresh: bool,
 }
 
+#[derive(Args, Debug, Clone, Default)]
+struct ProjectArgs {
+    /// Picker only: list the servers of this OpenStack project (name or ID),
+    /// and none of the configured consoles
+    #[arg(long, value_name = "PROJECT")]
+    os_project: Option<String>,
+    /// The cloud of clouds.yaml for --os-project (default: $OS_CLOUD, else the
+    /// configured one)
+    #[arg(long, value_name = "CLOUD", requires = "os_project")]
+    os_cloud: Option<String>,
+}
+
 #[derive(Args, Debug)]
 struct TuiArgs {
+    #[command(flatten)]
+    project: ProjectArgs,
     #[command(flatten)]
     display: DisplayArgs,
     /// Open every console read-only
@@ -177,17 +193,18 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Some(Cmd::Open(args)) => open(config, &args),
         Some(Cmd::Ls(args)) => ls(config, &args),
-        Some(Cmd::Tui(args)) => {
-            Config::load(config).and_then(|c| pick(c, args.read_only, &args.display))
-        }
+        Some(Cmd::Tui(args)) => pick(config, &args.project, args.read_only, &args.display),
         Some(Cmd::Completions { shell }) => completions(shell).map(|()| 0),
+        None if cli.open.target.is_some() && cli.project.os_project.is_some() => Err(
+            anyhow::anyhow!("--os-project lists a project in the picker: give no target"),
+        ),
         None if cli.open.target.is_none() => {
             if cli.open.vnc {
                 Err(anyhow::anyhow!("--vnc needs a target"))
             } else if cli.open.kind.is_some() {
                 Err(anyhow::anyhow!("--type needs a target"))
             } else {
-                Config::load(config).and_then(|c| pick(c, cli.open.read_only, &cli.open.display))
+                pick(config, &cli.project, cli.open.read_only, &cli.open.display)
             }
         }
         None => open(config, &cli.open),
@@ -446,7 +463,21 @@ fn completions(shell: Shell) -> Result<()> {
     Ok(())
 }
 
-fn pick(config: Config, read_only: bool, display: &DisplayArgs) -> Result<i32> {
+fn pick(
+    config: Option<&Path>,
+    project: &ProjectArgs,
+    read_only: bool,
+    display: &DisplayArgs,
+) -> Result<i32> {
+    let config = match &project.os_project {
+        // Works without a configuration file; its defaults apply if there.
+        Some(name) => console_core::discovery::project_config(
+            &Config::load(config)?,
+            project.os_cloud.as_deref(),
+            name,
+        )?,
+        None => Config::load(config)?,
+    };
     let fullscreen = display.fullscreen(config.tui.fullscreen);
     tui::pick(config, read_only, fullscreen)
 }
@@ -647,6 +678,18 @@ mod tests {
         let cli = Cli::try_parse_from(["console", "-r", "web-1"]).unwrap();
         assert!(cli.command.is_none() && cli.open.read_only);
         assert_eq!(cli.open.target.as_deref(), Some("web-1"));
+        for args in [
+            ["console", "--os-project", "lab"].as_slice(),
+            &["console", "tui", "--os-project=lab", "--os-cloud", "prod"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let project = match cli.command {
+                Some(Cmd::Tui(tui)) => tui.project,
+                _ => cli.project,
+            };
+            assert_eq!(project.os_project.as_deref(), Some("lab"));
+        }
+        assert!(Cli::try_parse_from(["console", "--os-cloud", "prod"]).is_err());
         let cli = Cli::try_parse_from(["console", "ls", "--json"]).unwrap();
         assert!(matches!(
             cli.command,

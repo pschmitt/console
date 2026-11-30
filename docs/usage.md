@@ -109,6 +109,21 @@ The mouse and other guest keys go to the remote desktop. See
 `console` (or `console tui`) lists the configured consoles, with entries
 that do not check out marked as invalid.
 
+### One OpenStack project
+
+```sh
+console --os-project lab
+console tui --os-project lab --os-cloud prod
+```
+
+`--os-project PROJECT` (a name or an ID) lists the servers of that project
+only: the configured consoles and `[discover]` sections are ignored. The cloud
+is `--os-cloud`, else `$OS_CLOUD`, else that of the configured OpenStack
+discovery or defaults. `[defaults]`, key bindings and the settings of an
+OpenStack `[discover]` section (views, ...) still apply. The list is cached
+and refreshed like [discovered hosts](#discovered-hosts). The login must be
+able to reach the project.
+
 | Key | |
 | --- | --- |
 | `↑` `↓`, `j` `k`, `g` `G` | Move |
