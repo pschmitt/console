@@ -1841,6 +1841,7 @@ mod tests {
             // No such key: refused before anything is created at the provider.
             identity: Some("/nonexistent/lsu-test/id_rsa".into()),
             identity_command: None,
+            rsa_bits: None,
             config_file: None,
             cli_rc_file: None,
             profile: None,

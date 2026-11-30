@@ -57,6 +57,10 @@ const POLL_INTERVAL: Duration = Duration::from_secs(2);
 /// Time for the VNC tunnel's SSH process to stop after SIGTERM.
 const SSH_GRACE: Duration = Duration::from_secs(3);
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+/// Size of a throwaway RSA key, unless the options say otherwise.
+pub const DEFAULT_RSA_BITS: u32 = 4096;
+/// The sizes a throwaway RSA key may have.
+pub const RSA_BITS_RANGE: std::ops::RangeInclusive<u32> = 2048..=16384;
 
 /// Settings of one serial console session.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -69,6 +73,8 @@ pub struct Options {
     pub identity: Option<PathBuf>,
     /// Command that prints the public half of an agent-backed RSA key.
     pub identity_command: Option<String>,
+    /// Size of the throwaway RSA key. Default: [`DEFAULT_RSA_BITS`].
+    pub rsa_bits: Option<u32>,
     /// `oci --config-file`
     pub config_file: Option<PathBuf>,
     /// `oci --cli-rc-file`
@@ -1348,11 +1354,15 @@ fn private_key_dir(env: &impl Fn(&str) -> Option<OsString>) -> Result<tempfile::
 }
 
 /// Make an RSA key pair that lives as long as the returned identity.
-fn throwaway_identity(env: &impl Fn(&str) -> Option<OsString>) -> Result<ResolvedIdentity> {
+fn throwaway_identity(
+    bits: u32,
+    env: &impl Fn(&str) -> Option<OsString>,
+) -> Result<ResolvedIdentity> {
     let dir = private_key_dir(env)?;
     let key = dir.path().join("id_rsa");
     let status = Command::new("ssh-keygen")
-        .args(["-q", "-t", "rsa", "-b", "3072", "-N", ""])
+        .args(["-q", "-t", "rsa", "-N", "", "-b"])
+        .arg(bits.to_string())
         .args(["-C", "console-throwaway", "-f"])
         .arg(&key)
         .stdin(Stdio::null())
@@ -1426,7 +1436,7 @@ fn resolve_identity_in(
     // The user's `~/.ssh` is never written to.
     let missing = |p: &Path| matches!(p.try_exists(), Ok(false));
     if opts.identity.is_none() && (missing(&key) || missing(&pubkey)) {
-        return throwaway_identity(&env);
+        return throwaway_identity(opts.rsa_bits.unwrap_or(DEFAULT_RSA_BITS), &env);
     }
     let not_found = || {
         anyhow!(
@@ -1828,6 +1838,7 @@ esac
             instance: "web".into(),
             identity: Some(dir.path().join("id_rsa")),
             identity_command: None,
+            rsa_bits: None,
             config_dir: Some(dir.path().join("no-oci-config")),
             oci_bin: Some(dir.path().join("oci")),
             ssh_bin: Some(dir.path().join("ssh")),
@@ -2301,6 +2312,28 @@ esac
         let identity = resolve(None);
         assert_eq!(identity.key, ssh.join("id_rsa"));
         assert!(identity.throwaway.is_none());
+    }
+
+    #[test]
+    fn a_throwaway_key_has_the_configured_size() {
+        let runtime = tempfile::tempdir().unwrap();
+        for (rsa_bits, expected) in [(None, "4096 "), (Some(2048), "2048 ")] {
+            let opts = Options {
+                rsa_bits,
+                ..Options::default()
+            };
+            let identity = resolve_identity_in(&opts, |var| {
+                matches!(var, "HOME" | "XDG_RUNTIME_DIR").then(|| runtime.path().into())
+            })
+            .unwrap();
+            let listed = Command::new("ssh-keygen")
+                .arg("-lf")
+                .arg(&identity.pubkey)
+                .output()
+                .unwrap();
+            let listed = String::from_utf8_lossy(&listed.stdout);
+            assert!(listed.starts_with(expected), "{listed}");
+        }
     }
 
     #[test]

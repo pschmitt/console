@@ -182,6 +182,7 @@ PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd
 | `instance` | Instance display name or OCID | the console's name |
 | `identity` | RSA private key; `IDENTITY.pub` must exist | `~/.ssh/id_rsa`, else a throwaway key |
 | `identity_command` | Command that prints the public key for an RSA identity in the SSH agent | |
+| `rsa_bits` | Size of the throwaway key, 2048 to 16384 | `4096` |
 | `config_file` | `oci --config-file` | `~/.config/oci/config` if there |
 | `cli_rc_file` | `oci --cli-rc-file` | `~/.config/oci/cli_rc` if there |
 | `profile` | `oci --profile` | |
@@ -190,7 +191,7 @@ PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd
 | `close_others` | Legacy setting, accepted and ignored. Console replaces conflicting connections. | |
 
 Without either setting, and with no `~/.ssh/id_rsa` and `.pub` pair,
-Console makes a throwaway RSA key with `ssh-keygen` in a private (mode
+Console makes a throwaway RSA key (`rsa_bits`) with `ssh-keygen` in a private (mode
 0700) directory and removes it afterwards. The directory is in
 `$XDG_RUNTIME_DIR` (memory), else in `$XDG_CACHE_HOME/console`
 (`~/.cache/console`), never in `/tmp`. A connection kept with `keep` cannot

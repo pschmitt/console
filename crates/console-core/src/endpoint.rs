@@ -189,6 +189,8 @@ pub struct OciConsole {
     pub identity: Option<PathBuf>,
     /// Command that prints an RSA public key whose private key is in the SSH agent.
     pub identity_command: Option<String>,
+    /// Size of the throwaway RSA key made when there is no key to use.
+    pub rsa_bits: Option<u32>,
     pub config_file: Option<PathBuf>,
     pub cli_rc_file: Option<PathBuf>,
     pub profile: Option<String>,
@@ -245,9 +247,19 @@ impl OciConsole {
         {
             bail!("identity must not be in the Nix store (it is world-readable)");
         }
+        if let Some(bits) = p.rsa_bits
+            && !crate::oci::RSA_BITS_RANGE.contains(&bits)
+        {
+            bail!(
+                "rsa_bits must be between {} and {}",
+                crate::oci::RSA_BITS_RANGE.start(),
+                crate::oci::RSA_BITS_RANGE.end()
+            );
+        }
         Ok(Self {
             identity,
             identity_command: p.identity_command,
+            rsa_bits: p.rsa_bits,
             config_file: path("config_file", p.config_file, false)?,
             cli_rc_file: path("cli_rc_file", p.cli_rc_file, false)?,
             instance: p.instance,
@@ -265,6 +277,7 @@ impl OciConsole {
                 instance: self.instance.clone(),
                 identity: self.identity.clone(),
                 identity_command: self.identity_command.clone(),
+                rsa_bits: self.rsa_bits,
                 config_file: self.config_file.clone(),
                 cli_rc_file: self.cli_rc_file.clone(),
                 profile: self.profile.clone(),
@@ -284,6 +297,8 @@ pub struct OciSettings {
     pub instance: String,
     pub identity: Option<String>,
     pub identity_command: Option<String>,
+    /// Size of the throwaway RSA key made when there is no key to use.
+    pub rsa_bits: Option<u32>,
     pub config_file: Option<String>,
     pub cli_rc_file: Option<String>,
     pub profile: Option<String>,
