@@ -4,6 +4,8 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -1129,6 +1131,18 @@ fn server_lines(info: &Info) -> Vec<Line<'_>> {
 struct Discovery {
     answers: Receiver<Answer>,
     waiting: usize,
+    cancel: Arc<AtomicBool>,
+    threads: Vec<thread::JoinHandle<()>>,
+}
+
+/// Dropping it stops the clients still running, and waits until they are gone.
+impl Drop for Discovery {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        for thread in self.threads.drain(..) {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Discovery {
@@ -1139,15 +1153,24 @@ impl Discovery {
         }
         let (send, answers) = mpsc::channel();
         let waiting = names.len();
-        for name in names {
-            let (send, config) = (send.clone(), config.clone());
-            thread::spawn(move || {
-                if let Some(answer) = discovery::ask(&config, &name) {
-                    let _ = send.send(answer);
-                }
-            });
-        }
-        Some(Self { answers, waiting })
+        let cancel = Arc::new(AtomicBool::new(false));
+        let threads = names
+            .into_iter()
+            .map(|name| {
+                let (send, config, cancel) = (send.clone(), config.clone(), cancel.clone());
+                thread::spawn(move || {
+                    if let Some(answer) = discovery::ask(&config, &name, &cancel) {
+                        let _ = send.send(answer);
+                    }
+                })
+            })
+            .collect();
+        Some(Self {
+            answers,
+            waiting,
+            cancel,
+            threads,
+        })
     }
 
     /// The next answer that has arrived. `None` when there is none (yet).

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix discovery using up the CPU: run at most two provider clients, at the lowest priority, stop them when the picker closes or the wider search is dropped, and only list hosts in the wider search.
+
 - Search all projects and compartments from the picker with `Ctrl+O`, beyond what the `[discover]` sections list.
 - Long host names no longer squeeze the Details pane.
 

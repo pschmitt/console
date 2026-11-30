@@ -153,10 +153,13 @@ from a cache, `$XDG_CACHE_HOME/console/discovery.json`
   answers. `Ctrl+R` or `F5` (`refresh`) asks all of them again.
 - `Ctrl+O` (`search_more`) looks for more: all OpenStack projects each
   section's login can reach, all OCI compartments, without the `include` and
-  `exclude` filters. It runs in the background and takes longer. What it adds
+  `exclude` filters. It only lists the hosts (no addresses by type, flavor or
+  disk sizes), runs in the background and takes longer. What it adds
   is marked `(wider search)` in Details, lasts until the picker closes or
   `Ctrl+O` is pressed again, and is not cached. To keep a host, add it to the
   configuration.
+- At most two provider clients run at once, at the lowest CPU priority.
+  Closing the picker, or pressing `Ctrl+O` again, stops them.
 - `console ls` and shell completion only read the cache.
   `console ls --refresh` asks every source and waits.
 - `console NAME` asks the providers, and waits, only when NAME is not known.

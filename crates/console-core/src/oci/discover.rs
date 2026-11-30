@@ -1,6 +1,7 @@
 //! The instances of OCI compartments, from the `oci` client.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use anyhow::{Result, anyhow, bail};
@@ -8,7 +9,7 @@ use serde_json::Value;
 
 use super::{LIST_TIMEOUT, OciCli, Options, is_ocid_text};
 use crate::config::Entry;
-use crate::discovery::{Host, Source};
+use crate::discovery::{Host, Slot, Source, background};
 
 /// How many instances are asked about at the same time.
 const PARALLEL: usize = 8;
@@ -24,10 +25,27 @@ fn options(entry: &Entry) -> Options {
     }
 }
 
+/// How to run `oci`, and when to stop.
+#[derive(Clone, Copy)]
+struct Client<'a> {
+    opts: &'a Options,
+    cancel: &'a AtomicBool,
+}
+
 /// `oci ARGS`: the entries of its `data`.
-fn query(opts: &Options, what: &str, args: &[String]) -> Result<Vec<Value>> {
-    let cli = OciCli::new(opts);
-    let mut answer = cli.json(what, cli.command(args), LIST_TIMEOUT)?;
+fn query(client: Client, what: &str, args: &[String]) -> Result<Vec<Value>> {
+    let check = || {
+        if client.cancel.load(Ordering::SeqCst) {
+            bail!("cancelled");
+        }
+        Ok(())
+    };
+    let mut cli = OciCli::new(client.opts);
+    cli.poll = &check;
+    let mut cmd = cli.command(args);
+    background(&mut cmd);
+    let _slot = Slot::take(client.cancel)?;
+    let mut answer = cli.json(what, cmd, LIST_TIMEOUT)?;
     let data = answer.get_mut("data").map(Value::take).unwrap_or_default();
     // The search answers with `data.items`, the lists with `data`.
     Ok(match data {
@@ -59,11 +77,16 @@ fn live(item: &Value) -> bool {
     )
 }
 
-pub(crate) fn list(entry: &Entry, source: &Source) -> Result<Vec<Host>> {
-    list_with(&options(entry), entry.compartment_id.as_deref(), source)
+pub(crate) fn list(entry: &Entry, source: &Source, cancel: &AtomicBool) -> Result<Vec<Host>> {
+    let opts = options(entry);
+    let client = Client {
+        opts: &opts,
+        cancel,
+    };
+    list_with(client, entry.compartment_id.as_deref(), source)
 }
 
-fn list_with(opts: &Options, compartment: Option<&str>, source: &Source) -> Result<Vec<Host>> {
+fn list_with(client: Client, compartment: Option<&str>, source: &Source) -> Result<Vec<Host>> {
     let mut compartments: BTreeSet<String> = source.compartments.iter().cloned().collect();
     if compartments.is_empty() {
         compartments.extend(compartment.map(str::to_string));
@@ -76,7 +99,7 @@ fn list_with(opts: &Options, compartment: Option<&str>, source: &Source) -> Resu
     }
     if compartments.is_empty() {
         let found = query(
-            opts,
+            client,
             "searching instances",
             &args(&[
                 "search",
@@ -98,7 +121,7 @@ fn list_with(opts: &Options, compartment: Option<&str>, source: &Source) -> Resu
     thread::scope(|scope| {
         let threads = compartments
             .iter()
-            .map(|c| scope.spawn(move || compartment_hosts(opts, source, c)))
+            .map(|c| scope.spawn(move || compartment_hosts(client, source, c)))
             .collect::<Vec<_>>();
         let mut hosts = Vec::new();
         for thread in threads {
@@ -111,18 +134,21 @@ fn list_with(opts: &Options, compartment: Option<&str>, source: &Source) -> Resu
     })
 }
 
-fn compartment_hosts(opts: &Options, source: &Source, compartment: &str) -> Result<Vec<Host>> {
+fn compartment_hosts(client: Client, source: &Source, compartment: &str) -> Result<Vec<Host>> {
     let in_compartment = format!("--compartment-id={compartment}");
     // Only the instances are needed; the rest adds what it can.
     let optional = |words: &[&str], extra: Option<String>| {
+        if source.brief {
+            return Vec::new();
+        }
         let mut all = args(words);
         all.push(in_compartment.clone());
         all.extend(extra);
         all.push("--all".into());
-        query(opts, "listing details", &all).unwrap_or_default()
+        query(client, "listing details", &all).unwrap_or_default()
     };
     let instances = query(
-        opts,
+        client,
         "listing instances",
         &[
             args(&["compute", "instance", "list"]),
@@ -171,9 +197,12 @@ fn compartment_hosts(opts: &Options, source: &Source, compartment: &str) -> Resu
                 .iter()
                 .map(|instance| {
                     scope.spawn(move || {
+                        if source.brief {
+                            return Vec::new();
+                        }
                         let mut all = args(&["compute", "instance", "list-vnics"]);
                         all.push(format!("--instance-id={}", text(instance, "id")));
-                        query(opts, "listing addresses", &all).unwrap_or_default()
+                        query(client, "listing addresses", &all).unwrap_or_default()
                     })
                 })
                 .collect::<Vec<_>>();
@@ -277,7 +306,12 @@ esac
         let _lock = crate::terminal::RUN_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let hosts = list_with(&opts, None, &config.discover["o"]).unwrap();
+        let cancel = AtomicBool::new(false);
+        let client = Client {
+            opts: &opts,
+            cancel: &cancel,
+        };
+        let hosts = list_with(client, None, &config.discover["o"]).unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(
             hosts[0].compartment.as_deref(),

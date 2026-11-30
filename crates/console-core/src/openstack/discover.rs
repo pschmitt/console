@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use super::{RunAs, check_word, drop_privileges, run_cli};
 use crate::config::Entry;
-use crate::discovery::{Host, Source};
+use crate::discovery::{Host, Slot, Source, background};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_LIST: u64 = 16 * 1024 * 1024;
@@ -21,6 +21,7 @@ const PARALLEL: usize = 4;
 struct Cli<'a> {
     entry: &'a Entry,
     run_as: Option<RunAs>,
+    cancel: &'a AtomicBool,
 }
 
 impl Cli<'_> {
@@ -42,9 +43,11 @@ impl Cli<'_> {
         if let Some(run_as) = &self.run_as {
             drop_privileges(&mut cmd, run_as);
         }
+        background(&mut cmd);
         let what = format!("openstack {}", args.join(" "));
-        let out = run_cli(cmd, TIMEOUT, &AtomicBool::new(false), MAX_LIST)
-            .map_err(|e| anyhow!("{what}: {e}"))?;
+        let _slot = Slot::take(self.cancel)?;
+        let out =
+            run_cli(cmd, TIMEOUT, self.cancel, MAX_LIST).map_err(|e| anyhow!("{what}: {e}"))?;
         serde_json::from_slice::<Vec<Value>>(&out)
             .map_err(|_| anyhow!("{what}: the output is not a JSON list"))
     }
@@ -61,10 +64,11 @@ fn is_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-pub(crate) fn list(entry: &Entry, source: &Source) -> Result<Vec<Host>> {
+pub(crate) fn list(entry: &Entry, source: &Source, cancel: &AtomicBool) -> Result<Vec<Host>> {
     let cli = Cli {
         entry,
         run_as: RunAs::from_sudo_env(),
+        cancel,
     };
     let projects: Vec<(Option<String>, Option<String>)> = if source.projects.is_empty() {
         vec![(entry.project_id.clone(), None)]
@@ -132,7 +136,12 @@ fn project(
     let (servers, floating, flavors, volumes) = thread::scope(|scope| {
         // Only the servers are needed; the rest adds what it can.
         let optional = |args: &'static [&'static str]| {
-            scope.spawn(move || cli.list(id, args).unwrap_or_default())
+            scope.spawn(move || {
+                if source.brief {
+                    return Vec::new();
+                }
+                cli.list(id, args).unwrap_or_default()
+            })
         };
         let floating = optional(&["floating", "ip", "list"]);
         let flavors = optional(&["flavor", "list"]);
@@ -269,7 +278,7 @@ esac
         )
         .unwrap();
         let source = &config.discover["a"];
-        let hosts = list(&source.entry, source).unwrap();
+        let hosts = list(&source.entry, source, &AtomicBool::new(false)).unwrap();
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].project.as_deref(), Some("p1"));
         let details = hosts[0]

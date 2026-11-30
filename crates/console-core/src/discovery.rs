@@ -9,9 +9,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write as _;
 use std::os::unix::fs::DirBuilderExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -22,6 +26,56 @@ use crate::config::{Config, Entry, Kind};
 /// How old a cached answer may be before it is asked for again.
 pub const DEFAULT_MAX_AGE: u64 = 3600;
 const MAX_CACHE: u64 = 16 * 1024 * 1024;
+/// How many provider clients run at once, in all sources together. They are
+/// heavy (the `openstack` and `oci` ones are large Python programs).
+const CLIENTS: usize = 2;
+static RUNNING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// The right to run one provider client, until dropped.
+pub(crate) struct Slot;
+
+impl Slot {
+    /// Wait for a free slot; fails once CANCEL is set.
+    pub(crate) fn take(cancel: &AtomicBool) -> Result<Self> {
+        let (running, free) = &RUNNING;
+        let mut running = running.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                bail!("cancelled");
+            }
+            if *running < CLIENTS {
+                *running += 1;
+                return Ok(Self);
+            }
+            running = free
+                .wait_timeout(running, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        *RUNNING.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        RUNNING.1.notify_one();
+    }
+}
+
+/// Make CMD yield the CPU to everything else, and die with us. For a command
+/// the spawning thread waits for.
+pub(crate) fn background(cmd: &mut Command) {
+    // SAFETY: the closure runs between fork and exec and only makes the async
+    // signal safe system calls setpriority and prctl, with plain integers.
+    unsafe {
+        cmd.pre_exec(|| {
+            // Neither is worth failing for.
+            libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+            Ok(())
+        });
+    }
+}
 
 /// One `[discover.NAME]` section: where to look, and the settings of the
 /// consoles found there.
@@ -42,6 +96,8 @@ pub struct Source {
     pub max_age: u64,
     /// Console settings of the hosts found.
     pub entry: Entry,
+    /// Only list the hosts, without asking for more about them.
+    pub(crate) brief: bool,
 }
 
 impl TryFrom<BTreeMap<String, serde_json::Value>> for Source {
@@ -96,6 +152,7 @@ impl TryFrom<BTreeMap<String, serde_json::Value>> for Source {
             exclude,
             max_age: max_age.unwrap_or(DEFAULT_MAX_AGE),
             entry,
+            brief: false,
         })
     }
 }
@@ -292,14 +349,14 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn fetch(source: &Source, defaults: &Entry) -> Result<Vec<Host>> {
+fn fetch(source: &Source, defaults: &Entry, cancel: &AtomicBool) -> Result<Vec<Host>> {
     let entry = source
         .entry
         .clone()
         .with_defaults(&defaults.clone().only_for(source.kind));
     match source.kind {
-        Kind::Openstack => crate::openstack::discover::list(&entry, source),
-        Kind::Oci => crate::oci::discover::list(&entry, source),
+        Kind::Openstack => crate::openstack::discover::list(&entry, source, cancel),
+        Kind::Oci => crate::oci::discover::list(&entry, source, cancel),
         _ => bail!("this type cannot be discovered"),
     }
 }
@@ -312,12 +369,13 @@ pub struct Answer {
 }
 
 /// Ask the provider of the source NAME. Blocks for as long as the provider
-/// takes; `None` when there is no such source.
-pub fn ask(config: &Config, name: &str) -> Option<Answer> {
+/// takes, until CANCEL is set (which stops its clients); `None` when there is
+/// no such source.
+pub fn ask(config: &Config, name: &str, cancel: &AtomicBool) -> Option<Answer> {
     let source = config.discover.get(name)?;
     Some(Answer {
         source: name.to_string(),
-        result: fetch(source, &config.defaults).map_err(|e| clean(&format!("{e:#}"))),
+        result: fetch(source, &config.defaults, cancel).map_err(|e| clean(&format!("{e:#}"))),
     })
 }
 
@@ -355,7 +413,7 @@ pub fn refresh(config: &Config, mut cache: Cache, names: &[String]) -> Cache {
     let answers = thread::scope(|scope| {
         let threads = names
             .iter()
-            .map(|name| scope.spawn(move || ask(config, name)))
+            .map(|name| scope.spawn(move || ask(config, name, &AtomicBool::new(false))))
             .collect::<Vec<_>>();
         // A thread that panicked leaves its source as it was.
         threads
@@ -544,6 +602,8 @@ pub(crate) fn fake_client(path: &Path, body: &str) {
 pub fn widen(config: &Config) -> Config {
     let mut wide = config.clone();
     for source in wide.discover.values_mut() {
+        // Across everything, one request per project or compartment is plenty.
+        source.brief = true;
         source.include.clear();
         source.exclude.clear();
         source.compartments.clear();
@@ -677,6 +737,27 @@ cloud = "staging"
         use std::os::unix::fs::PermissionsExt as _;
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0);
+    }
+
+    #[test]
+    fn cancelling_stops_the_clients() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("openstack");
+        fake_client(&script, "#!/bin/sh\n[ $# = 0 ] || exec sleep 60\n");
+        let config = config(&format!(
+            "[discover.a]\ntype = \"openstack\"\nopenstack_bin = \"{}\"",
+            script.display()
+        ));
+        let cancel = AtomicBool::new(false);
+        let started = std::time::Instant::now();
+        let answer = thread::scope(|scope| {
+            let asking = scope.spawn(|| ask(&config, "a", &cancel));
+            thread::sleep(Duration::from_millis(300));
+            cancel.store(true, Ordering::SeqCst);
+            asking.join().unwrap().unwrap()
+        });
+        assert!(answer.result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
