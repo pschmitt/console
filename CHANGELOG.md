@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use a throwaway RSA key for OCI consoles when no identity is configured and `~/.ssh/id_rsa` is missing.
+
 - Give the picker a slate and teal palette, with a host count and styled shortcut keys.
 
 - Show picker shortcuts at the bottom of Details when space permits.

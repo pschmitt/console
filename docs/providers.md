@@ -91,7 +91,9 @@ conflict has a 60-second budget that includes OCI requests. Setup reports
 elapsed time while waiting and reports listing or deletion failures directly.
 
 Needs: the `oci` CLI and its configuration, `ssh`, and an RSA identity
-(OCI does not take other key types for console connections).
+(OCI does not take other key types for console connections). Without a
+configured or default (`~/.ssh/id_rsa`) key, a throwaway one is made for
+the session.
 
 ## `command`
 

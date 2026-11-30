@@ -23,6 +23,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, BufRead, Read};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -63,7 +64,8 @@ pub struct Options {
     /// Instance display name, or its OCID (`ocid1.instance.`...). Required.
     pub instance: String,
     /// RSA private key; `<identity>.pub` must exist next to it. Default:
-    /// `~/.ssh/id_rsa`. A leading `~` is expanded.
+    /// `~/.ssh/id_rsa`, or a throwaway key made with `ssh-keygen` for this
+    /// session when that pair is not there. A leading `~` is expanded.
     pub identity: Option<PathBuf>,
     /// Command that prints the public half of an agent-backed RSA key.
     pub identity_command: Option<String>,
@@ -546,7 +548,11 @@ fn default_config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| home_dir().ok().map(|h| h.join(".config")))?;
+        .or_else(|| {
+            home_dir(&|var| std::env::var_os(var))
+                .ok()
+                .map(|h| h.join(".config"))
+        })?;
     Some(base.join("oci"))
 }
 
@@ -1297,22 +1303,82 @@ fn ssh_args(console: &Console, ssh_bin: &str, key: &Path) -> Vec<OsString> {
 
 // ------------------------------------------------------------------ keys
 
-fn home_dir() -> Result<PathBuf> {
-    std::env::var_os("HOME")
+fn home_dir(env: &impl Fn(&str) -> Option<OsString>) -> Result<PathBuf> {
+    env("HOME")
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
         .ok_or_else(|| anyhow!("HOME is not set: give the identity with an absolute path"))
 }
 
 /// The SSH identity and the public key uploaded to OCI.
-/// An agent-backed identity keeps a temporary public-key file alive.
+/// An agent-backed identity keeps a temporary public-key file alive, a
+/// throwaway one the directory of its key pair.
 struct ResolvedIdentity {
     key: PathBuf,
     pubkey: PathBuf,
     _public_file: Option<tempfile::NamedTempFile>,
+    throwaway: Option<tempfile::TempDir>,
+}
+
+/// A directory of ours alone for a throwaway key: in `$XDG_RUNTIME_DIR`
+/// (memory), else in the user's cache directory. Never the shared temporary
+/// directory.
+fn private_key_dir(env: &impl Fn(&str) -> Option<OsString>) -> Result<tempfile::TempDir> {
+    let absolute = |var| env(var).map(PathBuf::from).filter(|p| p.is_absolute());
+    let mut builder = tempfile::Builder::new();
+    builder
+        .prefix("console-oci-key-")
+        .permissions(PermissionsExt::from_mode(0o700));
+    if let Some(runtime) = absolute("XDG_RUNTIME_DIR")
+        && let Ok(dir) = builder.tempdir_in(runtime)
+    {
+        return Ok(dir);
+    }
+    let cache = match absolute("XDG_CACHE_HOME") {
+        Some(cache) => cache,
+        None => home_dir(env)?.join(".cache"),
+    };
+    let base = cache.join("console");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&base)
+        .and_then(|()| builder.tempdir_in(&base))
+        .context("cannot create a private directory for a throwaway SSH key")
+}
+
+/// Make an RSA key pair that lives as long as the returned identity.
+fn throwaway_identity(env: &impl Fn(&str) -> Option<OsString>) -> Result<ResolvedIdentity> {
+    let dir = private_key_dir(env)?;
+    let key = dir.path().join("id_rsa");
+    let status = Command::new("ssh-keygen")
+        .args(["-q", "-t", "rsa", "-b", "3072", "-N", ""])
+        .args(["-C", "console-throwaway", "-f"])
+        .arg(&key)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .context("cannot run ssh-keygen to make a throwaway SSH key")?;
+    if !status.success() {
+        bail!("ssh-keygen could not make a throwaway SSH key ({status})");
+    }
+    Ok(ResolvedIdentity {
+        pubkey: dir.path().join("id_rsa.pub"),
+        key,
+        _public_file: None,
+        throwaway: Some(dir),
+    })
 }
 
 fn resolve_identity(opts: &Options) -> Result<ResolvedIdentity> {
+    resolve_identity_in(opts, |var| std::env::var_os(var))
+}
+
+fn resolve_identity_in(
+    opts: &Options,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> Result<ResolvedIdentity> {
     if let Some(command) = opts.identity_command.as_deref() {
         if opts.identity.is_some() {
             bail!("set either identity or identity_command");
@@ -1342,19 +1408,26 @@ fn resolve_identity(opts: &Options) -> Result<ResolvedIdentity> {
             key: file.path().to_path_buf(),
             pubkey: file.path().to_path_buf(),
             _public_file: Some(file),
+            throwaway: None,
         });
     }
     let key = match opts.identity.as_deref() {
         Some(p) => match p.strip_prefix("~") {
-            Ok(rest) => home_dir()?.join(rest),
+            Ok(rest) => home_dir(&env)?.join(rest),
             Err(_) => p.to_path_buf(),
         },
-        None => home_dir()?.join(".ssh/id_rsa"),
+        None => home_dir(&env)?.join(".ssh/id_rsa"),
     };
     let key = std::path::absolute(&key).unwrap_or(key);
     let mut pubkey = key.clone().into_os_string();
     pubkey.push(".pub");
     let pubkey = PathBuf::from(pubkey);
+    // Only for the default key: a configured one that is missing is an error.
+    // The user's `~/.ssh` is never written to.
+    let missing = |p: &Path| matches!(p.try_exists(), Ok(false));
+    if opts.identity.is_none() && (missing(&key) || missing(&pubkey)) {
+        return throwaway_identity(&env);
+    }
     let not_found = || {
         anyhow!(
             "SSH key {} (and its .pub) not found or unreadable; console connections \
@@ -1380,6 +1453,7 @@ fn resolve_identity(opts: &Options) -> Result<ResolvedIdentity> {
         key,
         pubkey,
         _public_file: None,
+        throwaway: None,
     })
 }
 
@@ -1403,6 +1477,9 @@ fn session(opts: &Options, ui: Option<SerialProgress<'_>>) -> Result<i32> {
         interrupt()?;
     }
     let identity = resolve_identity(opts)?;
+    if identity.throwaway.is_some() {
+        report("No ~/.ssh/id_rsa key pair: using a throwaway RSA key");
+    }
     let mut cli = OciCli::new(opts);
     cli.poll = &interrupt;
     let target = cli.resolve_instance(opts)?;
@@ -1457,7 +1534,6 @@ fn run_attached(command: Command) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
@@ -2181,6 +2257,50 @@ esac
         fx.opts.identity = Some(fx.path("nope"));
         assert!(run(&fx.opts).is_err());
         assert!(fx.log().is_empty(), "nothing is contacted without a key");
+    }
+
+    #[test]
+    fn a_missing_default_key_is_replaced_by_a_throwaway_one() {
+        let home = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        let resolve = |runtime: Option<&Path>| {
+            resolve_identity_in(&Options::default(), |var| match var {
+                "HOME" => Some(home.path().into()),
+                "XDG_RUNTIME_DIR" => runtime.map(Into::into),
+                _ => None,
+            })
+            .unwrap()
+        };
+        let cache = home.path().join(".cache/console");
+        // The runtime directory first; the cache one when it is not usable.
+        let gone = runtime.path().join("gone");
+        for (base, expected) in [
+            (Some(runtime.path()), runtime.path()),
+            (Some(gone.as_path()), cache.as_path()),
+            (None, cache.as_path()),
+        ] {
+            let identity = resolve(base);
+            let dir = identity.key.parent().unwrap().to_path_buf();
+            assert_eq!(dir.parent().unwrap(), expected);
+            for path in [&dir, &identity.key] {
+                let mode = fs::metadata(path).unwrap().permissions().mode();
+                assert_eq!(mode & 0o077, 0, "{}", path.display());
+            }
+            let public = fs::read_to_string(&identity.pubkey).unwrap();
+            assert!(public.starts_with("ssh-rsa "), "{public}");
+            drop(identity);
+            assert!(!dir.exists());
+        }
+        assert!(!home.path().join(".ssh").exists());
+
+        // An existing pair is used as it is.
+        let ssh = home.path().join(".ssh");
+        fs::create_dir(&ssh).unwrap();
+        fs::write(ssh.join("id_rsa"), "key").unwrap();
+        fs::write(ssh.join("id_rsa.pub"), "ssh-rsa AAAA x\n").unwrap();
+        let identity = resolve(None);
+        assert_eq!(identity.key, ssh.join("id_rsa"));
+        assert!(identity.throwaway.is_none());
     }
 
     #[test]

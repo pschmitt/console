@@ -41,6 +41,8 @@ craneLib.buildPackage (
     ];
     # The unit tests run here, reusing the built dependencies.
     doCheck = true;
+    # They make throwaway keys with ssh-keygen.
+    nativeCheckInputs = [ openssh ];
 
     postInstall = ''
       # The OCI consoles run ssh; the user's own comes first.
