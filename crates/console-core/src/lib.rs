@@ -5,6 +5,7 @@
 //! * [`config`] reads the configuration and resolves a console by name;
 //! * [`discovery`] adds the servers and instances the providers report;
 //! * [`endpoint`] holds the checked graphical endpoints and their secrets;
+//! * [`search`] finds the hosts of every cloud login that are not listed;
 //! * [`serial`] and [`oci`] run text consoles on the current terminal;
 //! * [`viewer`] (feature `viewer`) shows a graphical console in a ratatui
 //!   pane with the Kitty graphics protocol;
@@ -20,6 +21,7 @@ pub mod oci;
 pub mod openstack;
 pub mod pikvm;
 pub mod progress;
+pub mod search;
 pub mod serial;
 pub mod terminal;
 pub mod util;

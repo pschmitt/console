@@ -64,6 +64,37 @@ fn is_id(id: &str) -> bool {
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// The projects (ID and name) of the user ENTRY logs in as.
+pub(crate) fn projects(entry: &Entry, cancel: &AtomicBool) -> Result<Vec<(String, String)>> {
+    let cli = Cli {
+        entry,
+        run_as: RunAs::from_sudo_env(),
+        cancel,
+    };
+    Ok(cli
+        .list(None, &["project", "list"])?
+        .iter()
+        .filter(|p| is_id(text(p, "ID")))
+        .map(|p| (text(p, "ID").to_string(), text(p, "Name").to_string()))
+        .collect())
+}
+
+/// The servers of one project, the cloud's own without an ID.
+pub(crate) fn servers(
+    entry: &Entry,
+    source: &Source,
+    id: Option<&str>,
+    name: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Vec<Host>> {
+    let cli = Cli {
+        entry,
+        run_as: RunAs::from_sudo_env(),
+        cancel,
+    };
+    project(&cli, source, id, name)
+}
+
 pub(crate) fn list(entry: &Entry, source: &Source, cancel: &AtomicBool) -> Result<Vec<Host>> {
     let cli = Cli {
         entry,

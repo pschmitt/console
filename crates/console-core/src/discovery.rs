@@ -158,6 +158,20 @@ impl TryFrom<BTreeMap<String, serde_json::Value>> for Source {
 }
 
 impl Source {
+    /// A source for the account of ENTRY, without filters.
+    pub(crate) fn of(entry: Entry) -> Self {
+        Self {
+            kind: entry.kind.unwrap_or(Kind::Openstack),
+            projects: Vec::new(),
+            compartments: Vec::new(),
+            include: Vec::new(),
+            exclude: Vec::new(),
+            max_age: DEFAULT_MAX_AGE,
+            entry,
+            brief: false,
+        }
+    }
+
     /// Does NAME pass `include` and `exclude`?
     pub(crate) fn wants(&self, name: &str) -> bool {
         (self.include.is_empty() || self.include.iter().any(|p| glob(p, name)))
@@ -280,18 +294,23 @@ impl Cache {
 
     /// Write the cache (mode 0600), replacing the file in one step.
     pub fn store(&self, path: &Path) -> Result<()> {
-        let dir = path.parent().context("the cache path has no directory")?;
-        let write = || -> Result<()> {
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(dir)?;
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            file.write_all(&serde_json::to_vec(self)?)?;
-            file.persist(path)?;
-            Ok(())
-        };
-        write().with_context(|| format!("cannot write {}", path.display()))
+        write_private(path, &serde_json::to_vec(self)?)
+    }
+
+    /// The IDs of the hosts of CONFIG's sources that are listed.
+    pub fn listed_ids(&self, config: &Config) -> BTreeSet<String> {
+        config
+            .discover
+            .iter()
+            .filter_map(|(name, source)| Some((source, self.current(config, name, source)?)))
+            .flat_map(|(source, cached)| {
+                cached
+                    .hosts
+                    .iter()
+                    .filter(|host| source.wants(&host.name))
+                    .map(|host| host.id.clone())
+            })
+            .collect()
     }
 
     /// The sources of CONFIG that were never answered.
@@ -341,6 +360,22 @@ impl Cache {
             })
             .collect()
     }
+}
+
+/// Replace PATH in one step by a file of mode 0600 holding DATA.
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    let dir = path.parent().context("the cache path has no directory")?;
+    let write = || -> Result<()> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(data)?;
+        file.persist(path)?;
+        Ok(())
+    };
+    write().with_context(|| format!("cannot write {}", path.display()))
 }
 
 fn now() -> u64 {
@@ -438,7 +473,7 @@ pub struct Info {
 }
 
 /// A console name: what [`Config`] accepts, made from a provider's name.
-fn console_name(name: &str) -> String {
+pub(crate) fn console_name(name: &str) -> String {
     let word: String = name
         .chars()
         .map(|c| {
@@ -456,7 +491,13 @@ fn console_name(name: &str) -> String {
 /// Is ENTRY (the console called NAME) the host HOST of SOURCE? An ID says so
 /// by itself; a name only within the same cloud or profile, where one that is
 /// not set on either side counts as the same.
-fn same_host(name: &str, entry: &Entry, source: &Source, host: &Host, defaults: &Entry) -> bool {
+pub(crate) fn same_host(
+    name: &str,
+    entry: &Entry,
+    source: &Source,
+    host: &Host,
+    defaults: &Entry,
+) -> bool {
     if entry.kind != Some(source.kind) {
         return false;
     }
@@ -595,51 +636,6 @@ pub(crate) fn fake_client(path: &Path, body: &str) {
     panic!("the fake client stays busy");
 }
 
-/// CONFIG with its discovery opened up, to look for hosts the sections leave
-/// out: every OpenStack project of each cloud's user, every OCI compartment,
-/// and no name filters. Ask its sources into a [`Cache`] of their own and add
-/// what they find with [`apply_more`].
-pub fn widen(config: &Config) -> Config {
-    let mut wide = config.clone();
-    for source in wide.discover.values_mut() {
-        // Across everything, one request per project or compartment is plenty.
-        source.brief = true;
-        source.include.clear();
-        source.exclude.clear();
-        source.compartments.clear();
-        source.entry.compartment_id = None;
-        if source.kind == Kind::Openstack {
-            source.projects = vec!["*".into()];
-            source.entry.project_id = None;
-        }
-    }
-    wide.defaults.compartment_id = None;
-    wide.defaults.project_id = None;
-    wide
-}
-
-/// Add to LISTED (a result of [`apply`]) the hosts of the [`widen`]ed
-/// configuration that it does not list yet.
-pub fn apply_more(
-    listed: (Config, BTreeMap<String, Info>),
-    wide: &Config,
-    cache: &Cache,
-) -> (Config, BTreeMap<String, Info>) {
-    let (mut config, mut info) = listed;
-    let mut looking = wide.clone();
-    looking.consoles = config.consoles;
-    let (found, more) = apply(&looking, cache);
-    for (name, mut known) in more {
-        // New consoles say how they were found; others only gain details.
-        if !looking.consoles.contains_key(&name) {
-            known.source.push_str(" (wider search)");
-        }
-        info.entry(name).or_insert(known);
-    }
-    config.consoles = found.consoles;
-    (config, info)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,28 +754,6 @@ cloud = "staging"
         });
         assert!(answer.result.is_err());
         assert!(started.elapsed() < Duration::from_secs(20));
-    }
-
-    #[test]
-    fn a_wider_search_adds_what_the_sections_leave_out() {
-        let config = config(
-            "[discover.a]\ntype = \"openstack\"\nprojects = [\"mine\"]\ninclude = [\"web\"]",
-        );
-        let wide = widen(&config);
-        assert_eq!(wide.discover["a"].projects, ["*"]);
-        assert!(wide.discover["a"].include.is_empty());
-        let listed = apply(&config, &cache(&config, &[("a", &[("web", "id-1")])]));
-        let all = cache(
-            &wide,
-            &[("a", &[("web", "id-1"), ("web", "id-2"), ("db", "id-3")])],
-        );
-        let (out, info) = apply_more(listed, &wide, &all);
-        assert!(out.names().eq(["db", "web", "web@a"]));
-        assert_eq!(info["web"].source, "a");
-        assert_eq!(info["web@a"].source, "a (wider search)");
-        assert_eq!(out.consoles["web@a"].server.as_deref(), Some("id-2"));
-        // The configured discovery stays as it was.
-        assert!(out.discover["a"].projects.iter().eq(["mine"]));
     }
 
     #[test]

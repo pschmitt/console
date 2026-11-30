@@ -86,6 +86,47 @@ pub(crate) fn list(entry: &Entry, source: &Source, cancel: &AtomicBool) -> Resul
     list_with(client, entry.compartment_id.as_deref(), source)
 }
 
+/// Every instance ENTRY's profile can find, with one request.
+pub(crate) fn search(entry: &Entry, cancel: &AtomicBool) -> Result<Vec<Host>> {
+    let opts = options(entry);
+    let client = Client {
+        opts: &opts,
+        cancel,
+    };
+    Ok(find(client)?
+        .iter()
+        .filter(|i| live(i))
+        .filter_map(|i| {
+            let mut host = Host {
+                name: text(i, "display-name").to_string(),
+                id: ocid(i, "identifier")?.to_string(),
+                compartment: ocid(i, "compartment-id").map(str::to_string),
+                ..Host::default()
+            };
+            host.detail("Status", text(i, "lifecycle-state"));
+            host.detail("Zone", text(i, "availability-domain"));
+            Some(host)
+        })
+        .collect())
+}
+
+/// The instances a resource search reports.
+fn find(client: Client) -> Result<Vec<Value>> {
+    query(
+        client,
+        "searching instances",
+        &args(&[
+            "search",
+            "resource",
+            "structured-search",
+            "--query-text",
+            "query instance resources",
+            "--limit",
+            "1000",
+        ]),
+    )
+}
+
 fn list_with(client: Client, compartment: Option<&str>, source: &Source) -> Result<Vec<Host>> {
     let mut compartments: BTreeSet<String> = source.compartments.iter().cloned().collect();
     if compartments.is_empty() {
@@ -98,19 +139,7 @@ fn list_with(client: Client, compartment: Option<&str>, source: &Source) -> Resu
         bail!("not a compartment OCID: {}", super::sanitize(bad));
     }
     if compartments.is_empty() {
-        let found = query(
-            client,
-            "searching instances",
-            &args(&[
-                "search",
-                "resource",
-                "structured-search",
-                "--query-text",
-                "query instance resources",
-                "--limit",
-                "1000",
-            ]),
-        )?;
+        let found = find(client)?;
         compartments.extend(
             found
                 .iter()

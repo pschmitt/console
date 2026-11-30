@@ -33,6 +33,7 @@ use ratatui::widgets::{
 
 mod keys;
 mod log;
+mod search;
 mod serial;
 use keys::{Action, Keys};
 
@@ -729,12 +730,10 @@ impl Picker {
         if area.is_empty() {
             return;
         }
-        let discovery = |action| {
-            if self.discovers {
-                keys.hint(action)
-            } else {
-                ""
-            }
+        let refresh = if self.discovers {
+            keys.hint(Action::Refresh)
+        } else {
+            ""
         };
         let hints = [
             (keys.hint(Action::Help), "keys"),
@@ -742,8 +741,8 @@ impl Picker {
             ("Tab", "panes"),
             (keys.hint(Action::NewConnection), "new"),
             (keys.hint(Action::Filter), "filter"),
-            (discovery(Action::Refresh), "refresh"),
-            (discovery(Action::SearchMore), "more"),
+            (refresh, "refresh"),
+            (keys.hint(Action::GlobalSearch), "search all"),
             (keys.hint(Action::Quit), "exit"),
         ];
         let views = [
@@ -1191,16 +1190,11 @@ impl Discovery {
     }
 }
 
-/// What the picker lists: the configuration, the cached hosts, and those of
-/// a wider search.
+/// What the picker lists: the configuration and the cached hosts.
 struct Hosts {
     base: Config,
     cache: Cache,
     refreshing: Option<Discovery>,
-    wide: Config,
-    /// The answers of the wider search; not kept after the picker.
-    more: Option<Cache>,
-    searching: Option<Discovery>,
 }
 
 impl Hosts {
@@ -1209,40 +1203,23 @@ impl Hosts {
         let cache = crate::discover::cache();
         let refreshing = Discovery::start(&base, cache.stale(&base));
         Self {
-            wide: discovery::widen(&base),
             base,
             cache,
             refreshing,
-            more: None,
-            searching: None,
         }
     }
 
     fn list(&self) -> (Config, BTreeMap<String, Info>) {
-        let listed = discovery::apply(&self.base, &self.cache);
-        match &self.more {
-            Some(more) => discovery::apply_more(listed, &self.wide, more),
-            None => listed,
-        }
+        discovery::apply(&self.base, &self.cache)
     }
 
     fn busy(&self) -> bool {
-        self.refreshing.is_some() || self.searching.is_some()
+        self.refreshing.is_some()
     }
 
     /// What is going on, for the status line.
     fn progress(&self) -> &'static str {
-        if self.searching.is_some() {
-            SEARCHING
-        } else if self.refreshing.is_some() {
-            DISCOVERING
-        } else {
-            ""
-        }
-    }
-
-    fn all(&self) -> Vec<String> {
-        self.base.discover.keys().cloned().collect()
+        if self.busy() { DISCOVERING } else { "" }
     }
 
     /// Ask every section again. The result is what to tell the user.
@@ -1251,23 +1228,10 @@ impl Hosts {
             return NO_SOURCES;
         }
         if self.refreshing.is_none() {
-            self.refreshing = Discovery::start(&self.base, self.all());
+            let all = self.base.discover.keys().cloned().collect();
+            self.refreshing = Discovery::start(&self.base, all);
         }
         DISCOVERING
-    }
-
-    /// Start the wider search, or drop what it found.
-    fn toggle_search(&mut self) -> &'static str {
-        if self.base.discover.is_empty() {
-            NO_SOURCES
-        } else if self.more.take().is_some() {
-            self.searching = None;
-            "Showing the configured hosts only"
-        } else {
-            self.more = Some(Cache::default());
-            self.searching = Discovery::start(&self.wide, self.all());
-            SEARCHING
-        }
     }
 
     /// Take in the answers that arrived. `Some` when there were any, with the
@@ -1285,23 +1249,11 @@ impl Hosts {
                 Err(error) => problems.push(error.into()),
             }
         }
-        while let Some(next) = Discovery::next(&mut self.searching) {
-            let problems: &mut Vec<String> = news.get_or_insert_default();
-            match (next, &mut self.more) {
-                (Ok(answer), Some(more)) => {
-                    more.record(&self.wide, answer);
-                    problems.extend(crate::discover::problems(&self.wide, more, Ok(())));
-                }
-                (Err(error), _) => problems.push(error.into()),
-                (Ok(_), None) => {}
-            }
-        }
         news
     }
 }
 
 const DISCOVERING: &str = "Discovering hosts…";
-const SEARCHING: &str = "Searching all projects and compartments…";
 const NO_SOURCES: &str = "No [discover] sections configured";
 
 fn is_interrupt(key: KeyEvent) -> bool {
@@ -1518,13 +1470,16 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                 } else if keys.is(Action::Refresh, k) {
                     picker.status = hosts.refresh().into();
                     continue;
-                } else if keys.is(Action::SearchMore, k) {
-                    let status = hosts.toggle_search();
-                    let (found, info) = hosts.list();
-                    config = found;
-                    picker.reload(&config, info);
-                    picker.status = status.into();
-                    continue;
+                } else if keys.is(Action::GlobalSearch, k) {
+                    let known = hosts.cache.listed_ids(&hosts.base);
+                    match search::show(&mut screen, &keys, &hosts.base, &config, &known)? {
+                        search::Outcome::Back => continue,
+                        search::Outcome::Quit => break,
+                        search::Outcome::Open(console, view) => {
+                            temporary = Some(*console);
+                            Some(OpenView::View(view))
+                        }
+                    }
                 } else if keys.is(Action::Filter, k) {
                     picker.focus_filter();
                     picker.status.clear();

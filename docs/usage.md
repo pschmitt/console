@@ -151,15 +151,8 @@ from a cache, `$XDG_CACHE_HOME/console/discovery.json`
 - The picker opens at once and asks the sources that are older than their
   `max_age`, or failed, in the background. Each one shows up when it
   answers. `Ctrl+R` or `F5` (`refresh`) asks all of them again.
-- `Ctrl+O` (`search_more`) looks for more: all OpenStack projects each
-  section's login can reach, all OCI compartments, without the `include` and
-  `exclude` filters. It only lists the hosts (no addresses by type, flavor or
-  disk sizes), runs in the background and takes longer. What it adds
-  is marked `(wider search)` in Details, lasts until the picker closes or
-  `Ctrl+O` is pressed again, and is not cached. To keep a host, add it to the
-  configuration.
 - At most two provider clients run at once, at the lowest CPU priority.
-  Closing the picker, or pressing `Ctrl+O` again, stops them.
+  Closing the picker stops them.
 - `console ls` and shell completion only read the cache.
   `console ls --refresh` asks every source and waits.
 - `console NAME` asks the providers, and waits, only when NAME is not known.
@@ -169,6 +162,28 @@ floating and fixed addresses, flavor or shape, disks, volumes, image, zone
 and project. This also applies to a configured console that names a
 discovered server. The picker's filter searches these values too. A source
 that cannot be reached keeps its cached hosts, marked as outdated.
+
+## Global search
+
+`Ctrl+O` (`global_search`) opens a view of the hosts that the picker does
+**not** list. It searches everything your logins can see, whatever the
+configuration says:
+
+- every cloud of `clouds.yaml`, and each project its user has (a project
+  reached by several clouds is listed once; a login tied to one project
+  lists that one);
+- every profile of the OCI configuration file, with a resource search (the
+  profile's region).
+
+Type to filter by name, project, cloud or ID. Hosts appear as each project
+answers. `Enter` opens the selected host, `Tab` picks another connection,
+`Ctrl+R` searches again and `Esc` goes back, which stops the search. Details
+are asked for the host you rest on. A host gets the settings (views, keys,
+...) of a `[discover]` section of its type, preferably one for its account.
+
+Results are cached (`search.json` next to the discovery cache); opening the
+view again shows them at once and only searches again after an hour. At most
+two provider clients run at a time, at the lowest CPU priority.
 
 ## Listing
 

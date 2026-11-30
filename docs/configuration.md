@@ -257,8 +257,8 @@ Every other setting of the type applies to the consoles found (`cloud`,
 - A console is named after the server or instance; characters a name cannot
   have become `-`. When different ones share a name, each gets `@PROJECT`, or `@SECTION`
   without `projects`.
-- The picker's wider search (`Ctrl+O`) ignores `projects`, `compartments`,
-  `include` and `exclude`; see [usage](usage.md#discovered-hosts).
+- To find hosts that no section covers, use the picker's
+  [global search](usage.md#global-search).
 - No server is listed twice, so written-down consoles and discovery mix. A
   `[consoles.NAME]` entry of the same type wins over the discovered server it
   names (by `server` or `instance`, or its own name) and shows its details.
@@ -297,5 +297,5 @@ next_view = ["f6"]
 
 The remaining action names are `back`, `up`, `down`, `first`, `last`,
 `filter`, `new_connection`, `refresh` (ask the discovery sources again,
-`ctrl-r` and `f5`), `search_more` (look beyond them, `ctrl-o`), `help`, and `toggle_input`. Use a character, a named key such as
+`ctrl-r` and `f5`), `global_search` (search every cloud login, `ctrl-o`), `help`, and `toggle_input`. Use a character, a named key such as
 `up`, `esc` or `f5`, or a chord with `ctrl-`, `alt-`, or `shift-`.

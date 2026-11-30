@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Fix discovery using up the CPU: run at most two provider clients, at the lowest priority, stop them when the picker closes or the wider search is dropped, and only list hosts in the wider search.
+- Fix discovery using up the CPU: run at most two provider clients, at the lowest priority, and stop them when the picker closes.
 
-- Search all projects and compartments from the picker with `Ctrl+O`, beyond what the `[discover]` sections list.
+- Add a global search view on `Ctrl+O`: hosts the picker does not list, from every cloud in `clouds.yaml`, all their projects and every OCI profile.
 - Long host names no longer squeeze the Details pane.
 
 - Add `[discover]` sections: list OpenStack servers (also across projects) and OCI instances as consoles, cached and refreshed in the background.
