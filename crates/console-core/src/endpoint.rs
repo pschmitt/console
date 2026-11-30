@@ -125,6 +125,8 @@ pub struct OpenStackConsole {
     pub allow_insecure: bool,
     /// The `openstack` client to run (PATH by default).
     pub openstack_bin: Option<PathBuf>,
+    /// Project ID to work in, when it is not the cloud's own.
+    pub project_id: Option<String>,
 }
 
 impl OpenStackConsole {
@@ -155,11 +157,21 @@ impl OpenStackConsole {
             ca_file: path("ca_file", ca_file)?,
             allow_insecure,
             openstack_bin: path("openstack_bin", openstack_bin)?,
+            project_id: None,
         };
         let mut check = crate::openstack::Options::new(console.server.clone());
         check.cloud.clone_from(&console.cloud);
         check.validate().map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(console)
+    }
+
+    /// The same console in the project with this ID.
+    pub fn with_project(mut self, project_id: Option<String>) -> Result<Self> {
+        self.project_id = project_id;
+        self.options()
+            .validate()
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(self)
     }
 
     /// Options for the OpenStack module. The `openstack` client runs as the
@@ -171,6 +183,7 @@ impl OpenStackConsole {
         o.ca_file.clone_from(&self.ca_file);
         o.allow_insecure = self.allow_insecure;
         o.openstack_bin.clone_from(&self.openstack_bin);
+        o.project_id.clone_from(&self.project_id);
         o.run_as = crate::openstack::RunAs::from_sudo_env();
         o
     }

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add `[discover]` sections: list OpenStack servers (also across projects) and OCI instances as consoles, cached and refreshed in the background.
+- Show addresses, flavor or shape, disks and other server details in the picker’s Details pane; `Ctrl+R` or `F5` refreshes them.
+- Add `console ls --refresh` and the OpenStack `project_id` setting.
+
 - Add the OCI `rsa_bits` setting for the throwaway key size, 4096 by default.
 
 - Use a throwaway RSA key for OCI consoles when no identity is configured and `~/.ssh/id_rsa` is missing.

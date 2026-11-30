@@ -3,6 +3,7 @@
 //! commands that run on the terminal.
 //!
 //! * [`config`] reads the configuration and resolves a console by name;
+//! * [`discovery`] adds the servers and instances the providers report;
 //! * [`endpoint`] holds the checked graphical endpoints and their secrets;
 //! * [`serial`] and [`oci`] run text consoles on the current terminal;
 //! * [`viewer`] (feature `viewer`) shows a graphical console in a ratatui
@@ -13,6 +14,7 @@
 //! vnc-rs (MIT; see the notices next to their sources).
 
 pub mod config;
+pub mod discovery;
 pub mod endpoint;
 pub mod oci;
 pub mod openstack;

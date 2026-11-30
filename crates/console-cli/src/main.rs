@@ -1,6 +1,7 @@
 //! `console`: open a remote console by name, from a URI, or from a picker.
 
 mod adhoc;
+mod discover;
 mod icons;
 mod run;
 mod tui;
@@ -114,6 +115,9 @@ struct LsArgs {
     /// JSON, one object per console
     #[arg(long)]
     json: bool,
+    /// Ask the `[discover]` sources again first, and wait for them
+    #[arg(long)]
+    refresh: bool,
 }
 
 #[derive(Args, Debug)]
@@ -213,7 +217,16 @@ fn resolve(
         // Defaults still apply to an ad-hoc console.
         Config::load(config_path).unwrap_or_default()
     } else {
-        Config::load(config_path)?
+        let config = Config::load(config_path)?;
+        let (found, _) = discover::cached(&config);
+        if found.consoles.contains_key(target) || config.discover.is_empty() {
+            found
+        } else {
+            // A host that appeared since the providers were last asked.
+            let all: Vec<String> = config.discover.keys().cloned().collect();
+            eprintln!("console: \"{target}\" is not known yet: discovering hosts…");
+            discover::update(&config, &all)
+        }
     };
     let console = adhoc::resolve(&config, target, args)?;
     Ok((console, config.tui))
@@ -276,7 +289,8 @@ impl CompletionContext {
     }
 
     fn load(&self) -> Option<Config> {
-        Config::load(self.config.as_deref()).ok()
+        let config = Config::load(self.config.as_deref()).ok()?;
+        Some(discover::cached(&config).0)
     }
 
     fn kind(&self) -> Option<Kind> {
@@ -456,6 +470,17 @@ fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
 
 fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
     let config = Config::load(config)?;
+    let config = if args.refresh {
+        let all: Vec<String> = config.discover.keys().cloned().collect();
+        discover::update(&config, &all)
+    } else {
+        // Listing never waits for a provider.
+        let cache = discover::cache();
+        for source in cache.missing(&config) {
+            eprintln!("console: discovery {source}: nothing cached yet (use --refresh)");
+        }
+        discover::cached(&config).0
+    };
     let mut rows = Vec::new();
     for name in config.names() {
         rows.push((name.to_string(), config.console(name)));

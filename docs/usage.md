@@ -142,6 +142,25 @@ For unencrypted remote VNC, explicitly add `?allow_remote=true`.
 OCI serial and OpenStack log views stay inside the picker terminal.
 `console tui --read-only` opens consoles that support read-only mode.
 
+## Discovered hosts
+
+The consoles of the [`[discover]` sections](configuration.md#discovery) come
+from a cache, `$XDG_CACHE_HOME/console/discovery.json`
+(`~/.cache/console/...`), so nothing waits for a cloud:
+
+- The picker opens at once and asks the sources that are older than their
+  `max_age`, or failed, in the background. Each one shows up when it
+  answers. `Ctrl+R` or `F5` (`refresh`) asks all of them again.
+- `console ls` and shell completion only read the cache.
+  `console ls --refresh` asks every source and waits.
+- `console NAME` asks the providers, and waits, only when NAME is not known.
+
+The Details pane shows what the provider reports about a server: status,
+floating and fixed addresses, flavor or shape, disks, volumes, image, zone
+and project. This also applies to a configured console that names a
+discovered server. The picker's filter searches these values too. A source
+that cannot be reached keeps its cached hosts, marked as outdated.
+
 ## Listing
 
 `console ls` prints a table of the configured consoles and exits with 1

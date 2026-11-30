@@ -64,6 +64,8 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
+pub(crate) mod discover;
+
 /// The longest console URL accepted. Real ones are a few hundred bytes.
 const MAX_URL: usize = 4096;
 /// The most the `openstack` client may print on stdout (one URL) or stderr.
@@ -262,6 +264,8 @@ pub struct Options {
     pub server: String,
     /// `--os-cloud` (an entry of `clouds.yaml`); `OS_*` variables apply otherwise.
     pub cloud: Option<String>,
+    /// `--os-project-id`: another project than the cloud's own.
+    pub project_id: Option<String>,
     /// Sets `OS_CLIENT_CONFIG_FILE` for the client only.
     pub clouds_file: Option<PathBuf>,
     /// Extra PEM CA certificates to trust for `wss` (a private CA of the
@@ -288,6 +292,7 @@ impl Options {
         Self {
             server: server.into(),
             cloud: None,
+            project_id: None,
             clouds_file: None,
             ca_file: None,
             allow_insecure: false,
@@ -306,6 +311,9 @@ impl Options {
         if let Some(cloud) = &self.cloud {
             check_word(cloud, "cloud", 128)?;
         }
+        if let Some(project) = &self.project_id {
+            check_word(project, "project", 64)?;
+        }
         Ok(())
     }
 }
@@ -315,18 +323,21 @@ fn check_word(value: &str, what: &'static str, max: usize) -> Result<(), Error> 
     if value.is_empty() {
         return err(match what {
             "server" => "the server is empty",
+            "project" => "the project is empty",
             _ => "the cloud is empty",
         });
     }
     if value.starts_with('-') {
         return err(match what {
             "server" => "the server must not start with '-'",
+            "project" => "the project must not start with '-'",
             _ => "the cloud must not start with '-'",
         });
     }
     if value.len() > max || value.chars().any(char::is_control) {
         return err(match what {
             "server" => "the server is too long or has control characters",
+            "project" => "the project is too long or has control characters",
             _ => "the cloud is too long or has control characters",
         });
     }
@@ -524,6 +535,9 @@ pub async fn fetch_url(opts: &Options, kind: Kind) -> Result<ConsoleUrl, Error> 
     if let Some(cloud) = &opts.cloud {
         cmd.arg("--os-cloud").arg(cloud);
     }
+    if let Some(project) = &opts.project_id {
+        cmd.arg("--os-project-id").arg(project);
+    }
     cmd.args([
         "console",
         "url",
@@ -544,7 +558,7 @@ pub async fn fetch_url(opts: &Options, kind: Kind) -> Result<ConsoleUrl, Error> 
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(cancel.clone());
     let timeout = opts.cli_timeout;
-    let out = tokio::task::spawn_blocking(move || run_cli(cmd, timeout, &cancel))
+    let out = tokio::task::spawn_blocking(move || run_cli(cmd, timeout, &cancel, MAX_CLI_OUTPUT))
         .await
         .map_err(|_| Error::Cancelled)??;
     let text = String::from_utf8(out)
@@ -570,6 +584,9 @@ pub async fn fetch_log(opts: &Options, lines: u16) -> Result<String, Error> {
     if let Some(cloud) = &opts.cloud {
         cmd.arg("--os-cloud").arg(cloud);
     }
+    if let Some(project) = &opts.project_id {
+        cmd.arg("--os-project-id").arg(project);
+    }
     cmd.args(["console", "log", "show", "--lines"])
         .arg(lines.to_string())
         .arg(&opts.server);
@@ -582,7 +599,7 @@ pub async fn fetch_log(opts: &Options, lines: u16) -> Result<String, Error> {
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(cancel.clone());
     let timeout = opts.cli_timeout;
-    let out = tokio::task::spawn_blocking(move || run_cli(cmd, timeout, &cancel))
+    let out = tokio::task::spawn_blocking(move || run_cli(cmd, timeout, &cancel, MAX_CLI_OUTPUT))
         .await
         .map_err(|_| Error::Cancelled)??;
     Ok(String::from_utf8_lossy(&out).into_owned())
@@ -638,21 +655,29 @@ fn drop_privileges(cmd: &mut Command, run_as: &RunAs) {
     }
 }
 
-fn read_bounded<R: Read + Send + 'static>(mut r: R) -> thread::JoinHandle<(Vec<u8>, bool)> {
+fn read_bounded<R: Read + Send + 'static>(
+    mut r: R,
+    limit: u64,
+) -> thread::JoinHandle<(Vec<u8>, bool)> {
     thread::spawn(move || {
         let mut buf = Vec::new();
-        let _ = (&mut r).take(MAX_CLI_OUTPUT + 1).read_to_end(&mut buf);
-        let over = buf.len() as u64 > MAX_CLI_OUTPUT;
+        let _ = (&mut r).take(limit + 1).read_to_end(&mut buf);
+        let over = buf.len() as u64 > limit;
         // Keep draining so the client never blocks on a full pipe.
         let _ = io::copy(&mut r, &mut io::sink());
-        buf.truncate(MAX_CLI_OUTPUT as usize);
+        buf.truncate(limit as usize);
         (buf, over)
     })
 }
 
 /// Run CMD to the end and return its stdout. The failure is classified from
 /// the exit status and stderr; neither is kept.
-fn run_cli(mut cmd: Command, timeout: Duration, cancel: &AtomicBool) -> Result<Vec<u8>, Error> {
+fn run_cli(
+    mut cmd: Command,
+    timeout: Duration,
+    cancel: &AtomicBool,
+    limit: u64,
+) -> Result<Vec<u8>, Error> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -661,8 +686,8 @@ fn run_cli(mut cmd: Command, timeout: Duration, cancel: &AtomicBool) -> Result<V
             not_found: e.kind() == io::ErrorKind::NotFound,
         })
     })?;
-    let stdout = child.stdout.take().map(read_bounded);
-    let stderr = child.stderr.take().map(read_bounded);
+    let stdout = child.stdout.take().map(|r| read_bounded(r, limit));
+    let stderr = child.stderr.take().map(|r| read_bounded(r, MAX_CLI_OUTPUT));
     let deadline = Instant::now() + timeout;
     let status = loop {
         match child.try_wait() {

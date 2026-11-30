@@ -229,6 +229,7 @@ pub struct Entry {
     pub ca_file: Option<String>,
     pub allow_insecure: Option<bool>,
     pub openstack_bin: Option<String>,
+    pub project_id: Option<String>,
 
     // OCI.
     pub instance: Option<String>,
@@ -277,6 +278,7 @@ macro_rules! entry_fields {
             ca_file: Some(&[Kind::Openstack, Kind::Pikvm, Kind::Rdp]),
             allow_insecure: Some(&[Kind::Openstack]),
             openstack_bin: Some(&[Kind::Openstack]),
+            project_id: Some(&[Kind::Openstack]),
             instance: Some(&[Kind::Oci]),
             identity: Some(&[Kind::Oci]),
             identity_command: Some(&[Kind::Oci]),
@@ -330,7 +332,7 @@ impl Entry {
 
     /// Settings that do not apply to KIND. Defaults are not checked this way:
     /// they apply to whatever takes them.
-    fn foreign_fields(&self, kind: Kind) -> Vec<&'static str> {
+    pub(crate) fn foreign_fields(&self, kind: Kind) -> Vec<&'static str> {
         let mut out = Vec::new();
         macro_rules! check {
             ($($field:ident: $kinds:expr,)*) => {
@@ -347,7 +349,7 @@ impl Entry {
     }
 
     /// Drop the settings that do not apply to KIND (for defaults).
-    fn only_for(mut self, kind: Kind) -> Self {
+    pub(crate) fn only_for(mut self, kind: Kind) -> Self {
         macro_rules! clear {
             ($($field:ident: $kinds:expr,)*) => {
                 $(
@@ -455,7 +457,8 @@ impl Entry {
             self.ca_file.as_deref().map(expand),
             self.allow_insecure.unwrap_or(false),
             self.openstack_bin.clone(),
-        )
+        )?
+        .with_project(self.project_id.clone())
     }
 
     fn oci(&self, name: &str) -> Result<OciConsole> {
@@ -660,7 +663,7 @@ fn tls_settings(fingerprint: Option<&str>, ca_file: Option<String>) -> Result<Tl
 }
 
 /// A path setting with `~/` expanded (the checks want absolute paths).
-fn expand(path: &str) -> String {
+pub(crate) fn expand(path: &str) -> String {
     endpoint::expand_tilde(path).to_string_lossy().into_owned()
 }
 
@@ -744,6 +747,9 @@ pub struct Config {
     pub defaults: Entry,
     #[serde(default)]
     pub consoles: BTreeMap<String, Entry>,
+    /// Where to look for more consoles (see [`crate::discovery`]).
+    #[serde(default)]
+    pub discover: BTreeMap<String, crate::discovery::Source>,
     #[serde(default)]
     pub tui: TuiSettings,
 }
@@ -768,6 +774,9 @@ impl Config {
             bail!("{}: [defaults] cannot set a type", path.display());
         }
         for name in config.consoles.keys() {
+            check_name(name).with_context(|| format!("in {}", path.display()))?;
+        }
+        for name in config.discover.keys() {
             check_name(name).with_context(|| format!("in {}", path.display()))?;
         }
         Ok(config)
@@ -798,6 +807,7 @@ impl Config {
     pub fn merge(mut self, other: Self) -> Self {
         self.defaults = other.defaults.with_defaults(&self.defaults);
         self.consoles.extend(other.consoles);
+        self.discover.extend(other.discover);
         self.tui.keys.extend(other.tui.keys);
         self.tui.fullscreen = other.tui.fullscreen.or(self.tui.fullscreen);
         self

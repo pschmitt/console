@@ -39,6 +39,7 @@ use crate::util::shell_quote;
 
 use crate::terminal::{self, Interrupted, RUN_LOCK, SIGNAL, SignalGuard, check_signal};
 
+pub(crate) mod discover;
 pub mod vnc;
 
 /// How long one read-only `oci` call may take.

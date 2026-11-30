@@ -2,13 +2,17 @@
 //! graphical viewer.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 
 use anyhow::Result;
 use console_core::config::{Config, Console, Kind, Target, View, ViewKind};
+use console_core::discovery::{self, Answer, Info};
 use console_core::endpoint::OpenStackConsole;
 use console_core::serial::LogMode;
 use console_core::viewer::{KeyHints, PaneOptions, Viewer, loading_screen, render_loading};
@@ -451,6 +455,10 @@ struct Picker {
     help_scroll: u16,
     read_only: bool,
     icons: bool,
+    /// What discovery knows about the consoles, by name.
+    info: BTreeMap<String, Info>,
+    /// Are there `[discover]` sections to ask again?
+    discovers: bool,
     divider: Option<Divider>,
     dragging: Option<SplitAxis>,
     list_width: Option<u16>,
@@ -500,6 +508,8 @@ impl Picker {
             help_scroll: 0,
             read_only,
             icons,
+            info: BTreeMap::new(),
+            discovers: !config.discover.is_empty(),
             divider: None,
             dragging: None,
             list_width: None,
@@ -511,6 +521,32 @@ impl Picker {
             focused_view: None,
             last_click: None,
         }
+    }
+
+    /// Take over the consoles of CONFIG, keeping the filter, the layout and
+    /// the selected host.
+    fn reload(&mut self, config: &Config, info: BTreeMap<String, Info>) {
+        let selected = self.selected().map(|i| self.rows[i].name.clone());
+        let fresh = Self::new(config, self.read_only);
+        self.rows = fresh.rows;
+        self.host_width = fresh.host_width;
+        self.discovers = fresh.discovers;
+        self.status = fresh.status;
+        self.info = info;
+        self.last_click = None;
+        let visible = self.visible();
+        let kept =
+            selected.and_then(|name| visible.iter().position(|&i| self.rows[i].name == name));
+        if kept.is_none() {
+            self.focused_view = None;
+        }
+        self.state
+            .select(kept.or_else(|| (!visible.is_empty()).then_some(0)));
+        let views = self
+            .selected()
+            .and_then(|i| self.rows[i].console.as_ref().ok())
+            .map_or(0, |c| c.views.len());
+        self.focused_view = self.focused_view.filter(|view| *view < views);
     }
 
     fn visible(&self) -> Vec<usize> {
@@ -528,6 +564,11 @@ impl Picker {
                         c.description
                             .as_deref()
                             .is_some_and(|d| d.to_lowercase().contains(&needle))
+                    })
+                    || self.info.get(&r.name).is_some_and(|info| {
+                        info.details
+                            .iter()
+                            .any(|(_, value)| value.to_lowercase().contains(&needle))
                     })
             })
             .map(|(i, _)| i)
@@ -686,12 +727,18 @@ impl Picker {
         if area.is_empty() {
             return;
         }
+        let refresh = if self.discovers {
+            keys.hint(Action::Refresh)
+        } else {
+            ""
+        };
         let hints = [
             (keys.hint(Action::Help), "keys"),
             (keys.hint(Action::Open), "open"),
             ("Tab", "panes"),
             (keys.hint(Action::NewConnection), "new"),
             (keys.hint(Action::Filter), "filter"),
+            (refresh, "refresh"),
             (keys.hint(Action::Quit), "exit"),
         ];
         let views = [
@@ -762,6 +809,10 @@ impl Picker {
                     6 + c.views.len() as u16
                         + u16::from(c.description.is_some())
                         + u16::from(c.read_only)
+                        + self.info.get(&c.name).map_or(0, |info| {
+                            // A blank line, the heading, the source and the rest.
+                            3 + info.details.len() as u16
+                        })
                 });
             let height = self
                 .detail_height
@@ -845,7 +896,9 @@ impl Picker {
                 .map(|&i| ListItem::new(self.rows[i].line(self.icons)))
                 .collect::<Vec<_>>();
             if items.is_empty() {
-                let empty = if self.rows.is_empty() {
+                let empty = if self.rows.is_empty() && self.discovers {
+                    "No hosts yet."
+                } else if self.rows.is_empty() {
                     self.status.as_str()
                 } else {
                     "No consoles match this search."
@@ -977,7 +1030,25 @@ impl Picker {
                                     footer,
                                 );
                             }
-                            let access_row = u16::from(c.read_only && !footer.is_empty());
+                            let mut access_row = u16::from(c.read_only && !footer.is_empty());
+                            if let Some(info) = self.info.get(&row.name) {
+                                // Two rows stay free for the shortcuts.
+                                let height = footer
+                                    .height
+                                    .saturating_sub(access_row + 2)
+                                    .min(3 + info.details.len() as u16);
+                                if height >= 3 {
+                                    f.render_widget(
+                                        Paragraph::new(server_lines(info)),
+                                        Rect {
+                                            y: footer.y + access_row,
+                                            height,
+                                            ..footer
+                                        },
+                                    );
+                                    access_row += height;
+                                }
+                            }
                             self.draw_shortcuts(
                                 f,
                                 keys,
@@ -1025,6 +1096,57 @@ impl Picker {
         );
     }
 }
+
+/// The "Server" part of the details pane.
+fn server_lines(info: &Info) -> Vec<Line<'_>> {
+    let mut heading = vec![Span::raw("Server").fg(PICKER_FOCUS).bold()];
+    if info.outdated {
+        heading.push(Span::raw("  (outdated)").fg(PICKER_GOLD));
+    }
+    let details = info
+        .details
+        .iter()
+        .map(|(label, value)| (label.as_str(), value.as_str()))
+        .chain([("Source", info.source.as_str())]);
+    [Line::default(), Line::from(heading)]
+        .into_iter()
+        .chain(details.map(|(label, value)| {
+            Line::from(vec![
+                Span::raw(format!("{label:8} ")).fg(PICKER_MUTED),
+                Span::raw(value),
+            ])
+        }))
+        .collect()
+}
+
+/// Providers being asked in the background, each on a thread of its own so
+/// that a slow one holds nothing up.
+struct Discovery {
+    answers: Receiver<Answer>,
+    waiting: usize,
+}
+
+impl Discovery {
+    /// Ask for the sources NAMES, unless there are none.
+    fn start(config: &Config, names: Vec<String>) -> Option<Self> {
+        if names.is_empty() {
+            return None;
+        }
+        let (send, answers) = mpsc::channel();
+        let waiting = names.len();
+        for name in names {
+            let (send, config) = (send.clone(), config.clone());
+            thread::spawn(move || {
+                if let Some(answer) = discovery::ask(&config, &name) {
+                    let _ = send.send(answer);
+                }
+            });
+        }
+        Some(Self { answers, waiting })
+    }
+}
+
+const DISCOVERING: &str = "Discovering hosts…";
 
 fn is_interrupt(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL
@@ -1171,10 +1293,49 @@ fn new_connection(
 /// The picker: choose a console and open it; back to the list afterwards.
 pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let keys = Keys::new(&config.tui.keys)?;
+    // What the configuration says, and that with the discovered hosts.
+    let base = config;
+    let mut cache = crate::discover::cache();
+    let (mut config, info) = discovery::apply(&base, &cache);
     let mut picker = Picker::new(&config, read_only);
+    picker.discovers = !base.discover.is_empty();
+    picker.info = info;
+    let mut refreshing = Discovery::start(&base, cache.stale(&base));
+    if refreshing.is_some() {
+        picker.status = DISCOVERING.into();
+    }
     let mut screen = Screen::enter();
     'picker: loop {
+        while let Some(discovery) = &mut refreshing {
+            match discovery.answers.try_recv() {
+                Ok(answer) => {
+                    cache.record(&base, answer);
+                    let stored = crate::discover::store(&cache);
+                    let (found, info) = discovery::apply(&base, &cache);
+                    config = found;
+                    picker.reload(&config, info);
+                    discovery.waiting -= 1;
+                    let problems = crate::discover::problems(&base, &cache, stored);
+                    if !problems.is_empty() {
+                        picker.status = problems.join("; ");
+                    } else if discovery.waiting > 0 {
+                        picker.status = DISCOVERING.into();
+                    }
+                    if discovery.waiting == 0 {
+                        refreshing = None;
+                    }
+                }
+                Err(TryRecvError::Disconnected) => {
+                    picker.status = "Discovery stopped unexpectedly".into();
+                    refreshing = None;
+                }
+                Err(TryRecvError::Empty) => break,
+            }
+        }
         screen.terminal().draw(|f| picker.draw(f, &keys))?;
+        if refreshing.is_some() && !event::poll(Duration::from_millis(200))? {
+            continue;
+        }
         let mut temporary = None;
         let action = match event::read()? {
             Event::Mouse(mouse) => picker.mouse(mouse),
@@ -1217,6 +1378,17 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     };
                     temporary = Some(console);
                     Some(OpenView::Default)
+                } else if keys.is(Action::Refresh, k) {
+                    if base.discover.is_empty() {
+                        picker.status = "No [discover] sections configured".into();
+                    } else {
+                        if refreshing.is_none() {
+                            let all = base.discover.keys().cloned().collect();
+                            refreshing = Discovery::start(&base, all);
+                        }
+                        picker.status = DISCOVERING.into();
+                    }
+                    continue;
                 } else if keys.is(Action::Filter, k) {
                     picker.focus_filter();
                     picker.status.clear();
@@ -1439,6 +1611,38 @@ host = "10.9.9.9"
             std::path::Path::new("c.toml"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn server_details_are_shown_searched_and_survive_a_reload() {
+        use ratatui::backend::TestBackend;
+        let keys = Keys::new(&Default::default()).unwrap();
+        let mut picker = Picker::new(&config(), false);
+        let info = BTreeMap::from([(
+            "web".to_string(),
+            Info {
+                source: "prod".into(),
+                outdated: true,
+                details: vec![("FIP".into(), "192.0.2.7".into())],
+            },
+        )]);
+        picker.step(2);
+        picker.reload(&config(), info);
+        assert_eq!(picker.selected(), Some(2));
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 25)).unwrap();
+        terminal.draw(|f| picker.draw(f, &keys)).unwrap();
+        let rendered = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        for text in ["Server", "(outdated)", "192.0.2.7", "prod"] {
+            assert!(rendered.contains(text), "{text}: {rendered}");
+        }
+        picker.filter = "192.0.2".into();
+        assert_eq!(picker.visible(), [2]);
     }
 
     #[test]

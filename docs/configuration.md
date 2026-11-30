@@ -174,6 +174,7 @@ PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd
 | `ca_file` | Extra PEM CA certificates for the console proxy | |
 | `allow_insecure` | Accept a plain `ws://` console proxy that is not on loopback | `false` |
 | `openstack_bin` | The `openstack` client | from `PATH` |
+| `project_id` | Project to work in, when not the cloud's own | |
 
 ### `oci`
 
@@ -224,6 +225,45 @@ select an item when several have the same name.
 | `command` | Run with `sh -c` on the terminal | required |
 
 
+## Discovery
+
+A `[discover.NAME]` section adds the servers or instances a provider reports
+as consoles, without writing each of them down.
+
+```toml
+[discover.cloud]
+type = "openstack"
+cloud = "prod"
+projects = ["infra", "ci"]
+include = ["web-*"]
+
+[discover.oracle]
+type = "oci"
+views = ["serial", "vnc"]
+```
+
+| Setting | | Default |
+| --- | --- | --- |
+| `type` | `openstack` or `oci` | required |
+| `include` | Names to list; `*` and `?` are wildcards | all |
+| `exclude` | Names to leave out | none |
+| `max_age` | Seconds before the cached answer is asked for again | `3600` |
+| `projects` | OpenStack project names or IDs, `["*"]` for all of the user's. Needs a login that is not tied to one project (a password, not an application credential). With `*`, projects that cannot be listed are skipped | the cloud's own |
+| `compartments` | OCI compartment OCIDs | all with instances |
+
+Every other setting of the type applies to the consoles found (`cloud`,
+`profile`, `views`, `identity`, ...), and so does `[defaults]`.
+
+- A console is named after the server or instance; characters a name cannot
+  have become `-`. When several share a name, each gets `@SECTION`.
+- A `[consoles.NAME]` entry that names a discovered server (by `server` or
+  `instance`, or its own name) in the same cloud or profile wins.
+- Deleted servers are left out, stopped ones are listed.
+- OCI instances are found with a resource search, which covers the region of
+  the profile.
+
+Discovery only runs the providers' listing commands.
+
 ## TUI
 
 The graphical viewer uses the whole terminal by default. To keep its top row,
@@ -249,5 +289,6 @@ next_view = ["f6"]
 ```
 
 The remaining action names are `back`, `up`, `down`, `first`, `last`,
-`filter`, `help`, and `toggle_input`. Use a character, a named key such as
+`filter`, `new_connection`, `refresh` (ask the discovery sources again,
+`ctrl-r` and `f5`), `help`, and `toggle_input`. Use a character, a named key such as
 `up`, `esc` or `f5`, or a chord with `ctrl-`, `alt-`, or `shift-`.
