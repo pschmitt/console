@@ -478,7 +478,15 @@ pub fn apply(config: &Config, cache: &Cache) -> (Config, BTreeMap<String, Info>)
             continue;
         }
         if shared.contains(&base) || out.consoles.contains_key(&base) {
-            base = format!("{base}@{}", console_name(source_name));
+            // The project tells hosts of one section apart.
+            let project = host
+                .details
+                .iter()
+                .find(|(label, _)| label == "Project")
+                .map(|(_, project)| console_name(project))
+                .filter(|project| !project.is_empty());
+            let from = project.unwrap_or_else(|| console_name(source_name));
+            base = format!("{base}@{from}");
         }
         let mut name = base.clone();
         let mut n = 1;
@@ -527,6 +535,49 @@ pub(crate) fn fake_client(path: &Path, body: &str) {
         }
     }
     panic!("the fake client stays busy");
+}
+
+/// CONFIG with its discovery opened up, to look for hosts the sections leave
+/// out: every OpenStack project of each cloud's user, every OCI compartment,
+/// and no name filters. Ask its sources into a [`Cache`] of their own and add
+/// what they find with [`apply_more`].
+pub fn widen(config: &Config) -> Config {
+    let mut wide = config.clone();
+    for source in wide.discover.values_mut() {
+        source.include.clear();
+        source.exclude.clear();
+        source.compartments.clear();
+        source.entry.compartment_id = None;
+        if source.kind == Kind::Openstack {
+            source.projects = vec!["*".into()];
+            source.entry.project_id = None;
+        }
+    }
+    wide.defaults.compartment_id = None;
+    wide.defaults.project_id = None;
+    wide
+}
+
+/// Add to LISTED (a result of [`apply`]) the hosts of the [`widen`]ed
+/// configuration that it does not list yet.
+pub fn apply_more(
+    listed: (Config, BTreeMap<String, Info>),
+    wide: &Config,
+    cache: &Cache,
+) -> (Config, BTreeMap<String, Info>) {
+    let (mut config, mut info) = listed;
+    let mut looking = wide.clone();
+    looking.consoles = config.consoles;
+    let (found, more) = apply(&looking, cache);
+    for (name, mut known) in more {
+        // New consoles say how they were found; others only gain details.
+        if !looking.consoles.contains_key(&name) {
+            known.source.push_str(" (wider search)");
+        }
+        info.entry(name).or_insert(known);
+    }
+    config.consoles = found.consoles;
+    (config, info)
 }
 
 #[cfg(test)]
@@ -626,6 +677,28 @@ cloud = "staging"
         use std::os::unix::fs::PermissionsExt as _;
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0);
+    }
+
+    #[test]
+    fn a_wider_search_adds_what_the_sections_leave_out() {
+        let config = config(
+            "[discover.a]\ntype = \"openstack\"\nprojects = [\"mine\"]\ninclude = [\"web\"]",
+        );
+        let wide = widen(&config);
+        assert_eq!(wide.discover["a"].projects, ["*"]);
+        assert!(wide.discover["a"].include.is_empty());
+        let listed = apply(&config, &cache(&config, &[("a", &[("web", "id-1")])]));
+        let all = cache(
+            &wide,
+            &[("a", &[("web", "id-1"), ("web", "id-2"), ("db", "id-3")])],
+        );
+        let (out, info) = apply_more(listed, &wide, &all);
+        assert!(out.names().eq(["db", "web", "web@a"]));
+        assert_eq!(info["web"].source, "a");
+        assert_eq!(info["web@a"].source, "a (wider search)");
+        assert_eq!(out.consoles["web@a"].server.as_deref(), Some("id-2"));
+        // The configured discovery stays as it was.
+        assert!(out.discover["a"].projects.iter().eq(["mine"]));
     }
 
     #[test]

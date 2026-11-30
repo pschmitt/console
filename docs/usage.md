@@ -151,6 +151,12 @@ from a cache, `$XDG_CACHE_HOME/console/discovery.json`
 - The picker opens at once and asks the sources that are older than their
   `max_age`, or failed, in the background. Each one shows up when it
   answers. `Ctrl+R` or `F5` (`refresh`) asks all of them again.
+- `Ctrl+O` (`search_more`) looks for more: all OpenStack projects each
+  section's login can reach, all OCI compartments, without the `include` and
+  `exclude` filters. It runs in the background and takes longer. What it adds
+  is marked `(wider search)` in Details, lasts until the picker closes or
+  `Ctrl+O` is pressed again, and is not cached. To keep a host, add it to the
+  configuration.
 - `console ls` and shell completion only read the cache.
   `console ls --refresh` asks every source and waits.
 - `console NAME` asks the providers, and waits, only when NAME is not known.

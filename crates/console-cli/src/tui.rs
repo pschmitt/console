@@ -12,7 +12,7 @@ use base64::Engine as _;
 
 use anyhow::Result;
 use console_core::config::{Config, Console, Kind, Target, View, ViewKind};
-use console_core::discovery::{self, Answer, Info};
+use console_core::discovery::{self, Answer, Cache, Info};
 use console_core::endpoint::OpenStackConsole;
 use console_core::serial::LogMode;
 use console_core::viewer::{KeyHints, PaneOptions, Viewer, loading_screen, render_loading};
@@ -727,10 +727,12 @@ impl Picker {
         if area.is_empty() {
             return;
         }
-        let refresh = if self.discovers {
-            keys.hint(Action::Refresh)
-        } else {
-            ""
+        let discovery = |action| {
+            if self.discovers {
+                keys.hint(action)
+            } else {
+                ""
+            }
         };
         let hints = [
             (keys.hint(Action::Help), "keys"),
@@ -738,7 +740,8 @@ impl Picker {
             ("Tab", "panes"),
             (keys.hint(Action::NewConnection), "new"),
             (keys.hint(Action::Filter), "filter"),
-            (refresh, "refresh"),
+            (discovery(Action::Refresh), "refresh"),
+            (discovery(Action::SearchMore), "more"),
             (keys.hint(Action::Quit), "exit"),
         ];
         let views = [
@@ -790,10 +793,12 @@ impl Picker {
         let side = body.width >= 76 || (body.height < 12 && body.width >= 34);
         let stacked = !side && body.height >= 12;
         let (host_area, details, separator) = if side {
-            let width = self
-                .list_width
-                .unwrap_or(self.host_width.max(DEFAULT_HOST_WIDTH))
-                .clamp(8, body.width - 12);
+            // Long names do not squeeze the details; the divider still moves.
+            let fitted = self
+                .host_width
+                .min((u32::from(body.width) * 2 / 5) as u16)
+                .max(DEFAULT_HOST_WIDTH);
+            let width = self.list_width.unwrap_or(fitted).clamp(8, body.width - 12);
             let [list, detail] =
                 Layout::horizontal([Constraint::Length(width), Constraint::Min(0)]).areas(body);
             self.divider = Some(Divider {
@@ -1144,9 +1149,137 @@ impl Discovery {
         }
         Some(Self { answers, waiting })
     }
+
+    /// The next answer that has arrived. `None` when there is none (yet).
+    fn next(running: &mut Option<Self>) -> Option<Result<Answer, &'static str>> {
+        let discovery = running.as_mut()?;
+        let next = match discovery.answers.try_recv() {
+            Ok(answer) => {
+                discovery.waiting -= 1;
+                Ok(answer)
+            }
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("Discovery stopped unexpectedly"),
+        };
+        if next.is_err() || discovery.waiting == 0 {
+            *running = None;
+        }
+        Some(next)
+    }
+}
+
+/// What the picker lists: the configuration, the cached hosts, and those of
+/// a wider search.
+struct Hosts {
+    base: Config,
+    cache: Cache,
+    refreshing: Option<Discovery>,
+    wide: Config,
+    /// The answers of the wider search; not kept after the picker.
+    more: Option<Cache>,
+    searching: Option<Discovery>,
+}
+
+impl Hosts {
+    /// Start with the cache, asking what is stale in the background.
+    fn new(base: Config) -> Self {
+        let cache = crate::discover::cache();
+        let refreshing = Discovery::start(&base, cache.stale(&base));
+        Self {
+            wide: discovery::widen(&base),
+            base,
+            cache,
+            refreshing,
+            more: None,
+            searching: None,
+        }
+    }
+
+    fn list(&self) -> (Config, BTreeMap<String, Info>) {
+        let listed = discovery::apply(&self.base, &self.cache);
+        match &self.more {
+            Some(more) => discovery::apply_more(listed, &self.wide, more),
+            None => listed,
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.refreshing.is_some() || self.searching.is_some()
+    }
+
+    /// What is going on, for the status line.
+    fn progress(&self) -> &'static str {
+        if self.searching.is_some() {
+            SEARCHING
+        } else if self.refreshing.is_some() {
+            DISCOVERING
+        } else {
+            ""
+        }
+    }
+
+    fn all(&self) -> Vec<String> {
+        self.base.discover.keys().cloned().collect()
+    }
+
+    /// Ask every section again. The result is what to tell the user.
+    fn refresh(&mut self) -> &'static str {
+        if self.base.discover.is_empty() {
+            return NO_SOURCES;
+        }
+        if self.refreshing.is_none() {
+            self.refreshing = Discovery::start(&self.base, self.all());
+        }
+        DISCOVERING
+    }
+
+    /// Start the wider search, or drop what it found.
+    fn toggle_search(&mut self) -> &'static str {
+        if self.base.discover.is_empty() {
+            NO_SOURCES
+        } else if self.more.take().is_some() {
+            self.searching = None;
+            "Showing the configured hosts only"
+        } else {
+            self.more = Some(Cache::default());
+            self.searching = Discovery::start(&self.wide, self.all());
+            SEARCHING
+        }
+    }
+
+    /// Take in the answers that arrived. `Some` when there were any, with the
+    /// problems to report.
+    fn poll(&mut self) -> Option<Vec<String>> {
+        let mut news = None;
+        while let Some(next) = Discovery::next(&mut self.refreshing) {
+            let problems: &mut Vec<String> = news.get_or_insert_default();
+            match next {
+                Ok(answer) => {
+                    self.cache.record(&self.base, answer);
+                    let stored = crate::discover::store(&self.cache);
+                    *problems = crate::discover::problems(&self.base, &self.cache, stored);
+                }
+                Err(error) => problems.push(error.into()),
+            }
+        }
+        while let Some(next) = Discovery::next(&mut self.searching) {
+            let problems: &mut Vec<String> = news.get_or_insert_default();
+            match (next, &mut self.more) {
+                (Ok(answer), Some(more)) => {
+                    more.record(&self.wide, answer);
+                    problems.extend(crate::discover::problems(&self.wide, more, Ok(())));
+                }
+                (Err(error), _) => problems.push(error.into()),
+                (Ok(_), None) => {}
+            }
+        }
+        news
+    }
 }
 
 const DISCOVERING: &str = "Discovering hosts…";
+const SEARCHING: &str = "Searching all projects and compartments…";
+const NO_SOURCES: &str = "No [discover] sections configured";
 
 fn is_interrupt(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL
@@ -1293,47 +1426,28 @@ fn new_connection(
 /// The picker: choose a console and open it; back to the list afterwards.
 pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let keys = Keys::new(&config.tui.keys)?;
-    // What the configuration says, and that with the discovered hosts.
-    let base = config;
-    let mut cache = crate::discover::cache();
-    let (mut config, info) = discovery::apply(&base, &cache);
+    let mut hosts = Hosts::new(config);
+    let (mut config, info) = hosts.list();
     let mut picker = Picker::new(&config, read_only);
-    picker.discovers = !base.discover.is_empty();
+    picker.discovers = !hosts.base.discover.is_empty();
     picker.info = info;
-    let mut refreshing = Discovery::start(&base, cache.stale(&base));
-    if refreshing.is_some() {
-        picker.status = DISCOVERING.into();
+    if hosts.busy() {
+        picker.status = hosts.progress().into();
     }
     let mut screen = Screen::enter();
     'picker: loop {
-        while let Some(discovery) = &mut refreshing {
-            match discovery.answers.try_recv() {
-                Ok(answer) => {
-                    cache.record(&base, answer);
-                    let stored = crate::discover::store(&cache);
-                    let (found, info) = discovery::apply(&base, &cache);
-                    config = found;
-                    picker.reload(&config, info);
-                    discovery.waiting -= 1;
-                    let problems = crate::discover::problems(&base, &cache, stored);
-                    if !problems.is_empty() {
-                        picker.status = problems.join("; ");
-                    } else if discovery.waiting > 0 {
-                        picker.status = DISCOVERING.into();
-                    }
-                    if discovery.waiting == 0 {
-                        refreshing = None;
-                    }
-                }
-                Err(TryRecvError::Disconnected) => {
-                    picker.status = "Discovery stopped unexpectedly".into();
-                    refreshing = None;
-                }
-                Err(TryRecvError::Empty) => break,
-            }
+        if let Some(problems) = hosts.poll() {
+            let (found, info) = hosts.list();
+            config = found;
+            picker.reload(&config, info);
+            picker.status = if problems.is_empty() {
+                hosts.progress().into()
+            } else {
+                problems.join("; ")
+            };
         }
         screen.terminal().draw(|f| picker.draw(f, &keys))?;
-        if refreshing.is_some() && !event::poll(Duration::from_millis(200))? {
+        if hosts.busy() && !event::poll(Duration::from_millis(200))? {
             continue;
         }
         let mut temporary = None;
@@ -1379,15 +1493,14 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     temporary = Some(console);
                     Some(OpenView::Default)
                 } else if keys.is(Action::Refresh, k) {
-                    if base.discover.is_empty() {
-                        picker.status = "No [discover] sections configured".into();
-                    } else {
-                        if refreshing.is_none() {
-                            let all = base.discover.keys().cloned().collect();
-                            refreshing = Discovery::start(&base, all);
-                        }
-                        picker.status = DISCOVERING.into();
-                    }
+                    picker.status = hosts.refresh().into();
+                    continue;
+                } else if keys.is(Action::SearchMore, k) {
+                    let status = hosts.toggle_search();
+                    let (found, info) = hosts.list();
+                    config = found;
+                    picker.reload(&config, info);
+                    picker.status = status.into();
                     continue;
                 } else if keys.is(Action::Filter, k) {
                     picker.focus_filter();

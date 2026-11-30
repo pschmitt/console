@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Search all projects and compartments from the picker with `Ctrl+O`, beyond what the `[discover]` sections list.
+- Long host names no longer squeeze the Details pane.
+
 - Add `[discover]` sections: list OpenStack servers (also across projects) and OCI instances as consoles, cached and refreshed in the background.
 - Show addresses, flavor or shape, disks and other server details in the picker’s Details pane; `Ctrl+R` or `F5` refreshes them.
 - Add `console ls --refresh` and the OpenStack `project_id` setting.
