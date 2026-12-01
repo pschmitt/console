@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/logo.svg" width="160" alt="console">
+  <img src=".github/logo.svg" width="160" alt="console">
 </p>
 
 <h1 align="center">console</h1>
