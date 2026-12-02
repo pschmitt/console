@@ -455,10 +455,7 @@ impl Row {
     fn line(&self, icons: bool) -> Line<'_> {
         let mut spans = match &self.console {
             Ok(console) if icons => vec![
-                Span::raw(crate::icons::glyph(console.kind)).fg(match console.kind {
-                    Kind::Pikvm => Color::Cyan,
-                    kind => crate::icons::palette(kind).0,
-                }),
+                Span::raw(crate::icons::glyph(console.kind)).fg(kind_colour(console.kind)),
                 Span::raw(" "),
             ],
             Err(_) => vec![Span::raw("! ").red()],
@@ -524,7 +521,13 @@ struct Picker {
     filter: String,
     filtering: bool,
     filter_area: Rect,
+    /// The selected host, as a position in `visible()`.
     state: ListState,
+    /// The rows of the host list as drawn: a heading (`None`) or a position
+    /// in `visible()`.
+    display: Vec<Option<usize>>,
+    /// The drawn list's selection and scroll position.
+    list_state: ListState,
     status: String,
     help: bool,
     help_scroll: u16,
@@ -578,6 +581,8 @@ impl Picker {
             filtering: true,
             filter_area: Rect::default(),
             state,
+            display: Vec::new(),
+            list_state: ListState::default(),
             status,
             help: false,
             help_scroll: 0,
@@ -647,6 +652,12 @@ impl Picker {
                     })
             })
             .map(|(i, _)| i)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|i| (self.group(i), i))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|(_, i)| i)
             .collect()
     }
 
@@ -780,8 +791,16 @@ impl Picker {
                 });
             }
             MouseEventKind::Down(MouseButton::Left) => {
-                let row = self.state.offset() + usize::from(point.y - self.list_area.y);
-                let Some(index) = self.visible().get(row).copied() else {
+                let line = self.list_state.offset() + usize::from(point.y - self.list_area.y);
+                // A heading selects nothing.
+                let row = if self.display.is_empty() {
+                    Some(line)
+                } else {
+                    self.display.get(line).copied().flatten()
+                };
+                let Some((row, index)) =
+                    row.and_then(|row| Some((row, self.visible().get(row).copied()?)))
+                else {
                     self.last_click = None;
                     return None;
                 };
@@ -822,38 +841,77 @@ impl Picker {
             (keys.hint(Action::Text), "text"),
         ];
         let mut lines = vec![Line::default()];
-        let width = usize::from(area.width);
+        let width = usize::from(area.width.saturating_sub(1));
         for (key, label) in hints
             .into_iter()
             .chain(views.into_iter().filter(|_| !self.filtering))
         {
-            let pair = Line::from(vec![
-                Span::raw(key).fg(PICKER_GOLD).bg(PICKER_SELECTION).bold(),
-                Span::raw(format!(" {label}")).fg(PICKER_MUTED),
-            ]);
+            let pair = key_chip(key, label);
             if key.is_empty() || pair.width() > width {
                 continue;
             }
             let line = lines.last_mut().unwrap();
             if line.spans.is_empty() {
                 *line = pair;
-            } else if line.width() + 3 + pair.width() <= width {
-                line.spans.push(Span::raw("   "));
+            } else if line.width() + 2 + pair.width() <= width {
+                line.spans.push(Span::raw("  "));
                 line.spans.extend(pair.spans);
             } else if lines.len() < usize::from(area.height.min(2)) {
                 lines.push(pair);
             }
         }
-        let height = lines.len() as u16;
-        let footer = Rect::new(area.x, area.bottom() - height, area.width, height);
+        let height = (lines.len() as u16).min(area.height);
+        let footer = Rect::new(area.x + 1, area.bottom() - height, area.width - 1, height);
         f.render_widget(Paragraph::new(lines), footer);
     }
 
+    /// The group of row I: configured consoles by type, then discovered ones
+    /// by type and section, then the ones that do not resolve.
+    fn group(&self, i: usize) -> (u8, usize, String) {
+        match &self.rows[i].console {
+            Err(_) => (2, 0, String::new()),
+            Ok(c) => {
+                let kind = Kind::ALL.iter().position(|k| *k == c.kind).unwrap_or(0);
+                match self.info.get(&self.rows[i].name) {
+                    Some(info) if !info.source.is_empty() => (1, kind, info.source.clone()),
+                    _ => (0, kind, String::new()),
+                }
+            }
+        }
+    }
+
+    /// The heading of a group in the host list.
+    fn group_line(&self, row: usize, count: usize, width: u16) -> Line<'static> {
+        let (rank, _, source) = self.group(row);
+        let mut spans = Vec::new();
+        match &self.rows[row].console {
+            Ok(c) if rank < 2 => {
+                if self.icons {
+                    spans.push(Span::raw(crate::icons::glyph(c.kind)).fg(kind_colour(c.kind)));
+                    spans.push(Span::raw(" "));
+                }
+                spans.push(Span::raw(kind_name(c.kind)).fg(kind_colour(c.kind)).bold());
+                // The section, unless it is only named after the provider.
+                if !source.is_empty() && source != c.kind.as_str() {
+                    spans.push(Span::raw(format!(" · {source}")).fg(PICKER_MUTED));
+                }
+            }
+            _ => spans.push(Span::raw("Invalid").red().bold()),
+        }
+        let count = count.to_string();
+        let used = Line::from(spans.clone()).width() + count.len();
+        spans.push(Span::raw(
+            " ".repeat(usize::from(width).saturating_sub(used).max(1)),
+        ));
+        spans.push(Span::raw(count).fg(PICKER_MUTED));
+        Line::from(spans)
+    }
+
     fn draw(&mut self, f: &mut ratatui::Frame, keys: &Keys) {
-        let body = f.area();
+        let screen = f.area();
         f.render_widget(
             Block::new().style(Style::new().fg(PICKER_TEXT).bg(PICKER_BASE)),
-            body,
+            screen,
         );
         let visible = self.visible();
         self.list_area = Rect::default();
@@ -861,11 +919,18 @@ impl Picker {
         self.view_offset = 0;
         self.divider = None;
         self.filter_area = Rect::default();
+        self.display.clear();
+
+        // The key hints get the bottom row of the screen when there is room.
+        let footer_height = u16::from(screen.height >= 8 && !self.help);
+        let [body, footer] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(footer_height)]).areas(screen);
+        self.draw_shortcuts(f, keys, footer);
 
         let selected = self.selected();
         let side = body.width >= 76 || (body.height < 12 && body.width >= 34);
         let stacked = !side && body.height >= 12;
-        let (host_area, details, separator) = if side {
+        let (host_area, details) = if side {
             // Long names do not squeeze the details; the divider still moves.
             let fitted = self
                 .host_width
@@ -879,17 +944,16 @@ impl Picker {
                 area: body,
                 hit: Rect { width: 1, ..detail },
             });
-            (list, Some(detail), Borders::LEFT)
+            (list, Some(detail))
         } else if stacked {
             let preferred = selected
                 .and_then(|i| self.rows[i].console.as_ref().ok())
                 .map_or(4, |c| {
                     6 + c.views.len() as u16
-                        + u16::from(c.description.is_some())
                         + u16::from(c.read_only)
                         + self.info.get(&c.name).map_or(0, |info| {
-                            // A blank line, the heading, the source and the rest.
-                            3 + info.details.len() as u16
+                            // The heading, the source and the rest.
+                            2 + info.details.len() as u16
                         })
                 });
             let height = self
@@ -906,20 +970,21 @@ impl Picker {
                     ..detail
                 },
             });
-            (list, Some(detail), Borders::TOP)
+            (list, Some(detail))
         } else if self.focused_view.is_some() {
-            (Rect::default(), Some(body), Borders::NONE)
+            (Rect::default(), Some(body))
         } else {
-            (body, None, Borders::NONE)
+            (body, None)
         };
-        let host_area = if host_area.height >= 3 {
+        let framed = host_area.height >= 4 && host_area.width >= 6;
+        let host_inner = if framed {
             let accent = if self.focused_view.is_none() {
                 PICKER_FOCUS
             } else {
                 PICKER_BORDER
             };
-            let frame = Block::new()
-                .borders(Borders::TOP)
+            let frame = Block::bordered()
+                .border_type(BorderType::Rounded)
                 .style(Style::new().bg(PICKER_PANEL))
                 .title(Line::from(vec![
                     Span::raw(" Hosts ").fg(PICKER_TEXT).bold(),
@@ -934,24 +999,44 @@ impl Picker {
         };
         let [list_area, status, filter_box] = Layout::vertical([
             Constraint::Min(0),
-            Constraint::Length(u16::from(!self.status.is_empty() && host_area.height >= 3)),
-            Constraint::Length(if host_area.height >= 4 { 2 } else { 1 }),
+            Constraint::Length(u16::from(!self.status.is_empty() && host_inner.height >= 3)),
+            Constraint::Length(if host_inner.height >= 4 { 2 } else { 1 }),
         ])
-        .areas(host_area);
+        .areas(host_inner);
         let filter = if filter_box.height == 2 {
+            let colour = if self.filtering {
+                PICKER_FOCUS
+            } else {
+                PICKER_BORDER
+            };
             let separator = Block::new()
                 .borders(Borders::TOP)
                 .style(Style::new().bg(PICKER_BASE))
-                .border_style(Style::new().fg(if self.filtering {
-                    PICKER_FOCUS
-                } else {
-                    PICKER_BORDER
-                }));
+                .border_style(Style::new().fg(colour));
             let input = separator.inner(filter_box);
             f.render_widget(separator, filter_box);
+            if framed {
+                // Join the separator to the frame: ├────┤.
+                let buffer = f.buffer_mut();
+                for (x, joint) in [(host_area.x, "├"), (host_area.right() - 1, "┤")] {
+                    if let Some(cell) = buffer.cell_mut((x, filter_box.y)) {
+                        cell.set_symbol(joint);
+                    }
+                }
+            }
             input
         } else {
             filter_box
+        };
+        let filter = Rect {
+            x: filter.x + u16::from(framed),
+            width: filter.width.saturating_sub(u16::from(framed)),
+            ..filter
+        };
+        let status = Rect {
+            x: status.x + u16::from(framed),
+            width: status.width.saturating_sub(u16::from(framed)),
+            ..status
         };
         self.filter_area = filter;
         if self.help {
@@ -966,191 +1051,85 @@ impl Picker {
                 .collect::<Vec<_>>();
             self.help_scroll = self
                 .help_scroll
-                .min((rows.len() as u16).saturating_sub(body.height));
-            f.render_widget(Paragraph::new(rows).scroll((self.help_scroll, 0)), body);
-        } else {
-            let items = visible
-                .iter()
-                .map(|&i| ListItem::new(self.rows[i].line(self.icons)))
-                .collect::<Vec<_>>();
-            if items.is_empty() {
-                let empty = if self.rows.is_empty() && self.discovers {
-                    "No hosts yet."
-                } else if self.rows.is_empty() {
-                    self.status.as_str()
-                } else {
-                    "No consoles match this search."
-                };
-                f.render_widget(Paragraph::new(empty).wrap(Wrap { trim: true }), list_area);
-            } else if !list_area.is_empty() {
-                self.list_area = list_area;
-                let list = List::new(items)
-                    .highlight_symbol(if self.focused_view.is_none() {
-                        "▌ "
-                    } else {
-                        "  "
-                    })
-                    .highlight_style(Style::new().bg(PICKER_SELECTION).bold());
-                f.render_stateful_widget(list, list_area, &mut self.state);
-            }
-            if let Some(area) = details {
-                let row = selected.map(|i| &self.rows[i]);
-                let accent = if row.is_some_and(|row| row.console.is_err()) {
-                    Color::Red
-                } else if self.focused_view.is_some() {
-                    PICKER_FOCUS
-                } else {
-                    PICKER_BORDER
-                };
-                let mut divider = Block::new()
-                    .borders(separator)
-                    .border_type(BorderType::Rounded)
-                    .style(Style::new().bg(PICKER_PANEL))
-                    .border_style(Style::new().fg(accent));
-                if area.height >= 3 {
-                    divider = divider
-                        .borders(separator | Borders::TOP)
-                        .title(Span::raw(" Details ").fg(PICKER_TEXT).bold());
-                }
-                let inner = divider.inner(area);
-                f.render_widget(divider, area);
-                if let Some(row) = row {
-                    match &row.console {
-                        Ok(c) => {
-                            let available = inner.height.saturating_sub(c.views.len() as u16);
-                            let metadata_rows = 2 + u16::from(c.description.is_some());
-                            let section_height = u16::from(available >= 3);
-                            let section_gap = u16::from(
-                                section_height > 0
-                                    && available
-                                        > metadata_rows + section_height + u16::from(c.read_only),
-                            );
-                            let heading =
-                                (available - section_height - section_gap).min(metadata_rows);
-                            let [header, section, views, footer] = Layout::vertical([
-                                Constraint::Length(heading),
-                                Constraint::Length(section_height + section_gap),
-                                Constraint::Length(c.views.len() as u16),
-                                Constraint::Min(0),
-                            ])
-                            .areas(inner);
-                            let name = Span::raw(row.name.as_str()).bold().fg(PICKER_MINT);
-                            let provider_colour = crate::icons::palette(c.kind).0;
-                            let mut provider = Vec::new();
-                            if self.icons {
-                                provider.push(
-                                    Span::raw(crate::icons::glyph(c.kind)).fg(provider_colour),
-                                );
-                                provider.push(Span::raw(" "));
-                            }
-                            provider.push(Span::raw(c.kind.as_str()));
-                            let mut summary = vec![Span::raw("Host   ").fg(PICKER_MUTED), name];
-                            let mut metadata = Vec::new();
-                            if heading < 2 {
-                                summary.push(Span::raw("   "));
-                                summary.extend(provider);
-                                metadata.push(Line::from(summary));
-                            } else {
-                                metadata.push(Line::from(summary));
-                                provider.insert(0, Span::raw("Type   ").fg(PICKER_MUTED));
-                                metadata.push(Line::from(provider));
-                            }
-                            if let Some(description) = &c.description {
-                                metadata.push(Line::from(vec![
-                                    Span::raw("Note   ").fg(PICKER_MUTED),
-                                    Span::raw(description.as_str()),
-                                ]));
-                            }
-                            f.render_widget(Paragraph::new(metadata), header);
-                            if section_height > 0 {
-                                f.render_widget(
-                                    Line::from("Connections").fg(PICKER_FOCUS).bold(),
-                                    Rect {
-                                        y: section.y + section_gap,
-                                        height: section_height,
-                                        ..section
-                                    },
-                                );
-                            }
-                            self.view_area = views;
-                            self.view_offset = self.focused_view.map_or(0, |index| {
-                                (index + 1).saturating_sub(usize::from(views.height))
-                            });
-                            let lines = c
-                                .views
-                                .iter()
-                                .enumerate()
-                                .skip(self.view_offset)
-                                .map(|(i, view)| {
-                                    let line = Line::from(vec![
-                                        Span::raw("  • ").fg(PICKER_MINT),
-                                        Span::raw(connection_label(c.kind, view.kind)),
-                                        if i == 0 && c.views.len() > 1 {
-                                            Span::raw("  (default)").fg(PICKER_GOLD)
-                                        } else {
-                                            Span::raw("")
-                                        },
-                                    ]);
-                                    if self.focused_view == Some(i) {
-                                        line.style(Style::new().bg(PICKER_SELECTION).bold())
-                                    } else {
-                                        line
-                                    }
-                                })
-                                .collect::<Vec<_>>();
-                            f.render_widget(Paragraph::new(lines), views);
-                            if c.read_only {
-                                f.render_widget(
-                                    Line::from(vec![
-                                        Span::raw("Access ").fg(PICKER_MUTED),
-                                        Span::raw("read-only").fg(PICKER_GOLD),
-                                    ]),
-                                    footer,
-                                );
-                            }
-                            let mut access_row = u16::from(c.read_only && !footer.is_empty());
-                            if let Some(info) = self.info.get(&row.name) {
-                                // Two rows stay free for the shortcuts.
-                                let height = footer
-                                    .height
-                                    .saturating_sub(access_row + 2)
-                                    .min(3 + info.details.len() as u16);
-                                if height >= 3 {
-                                    f.render_widget(
-                                        Paragraph::new(server_lines(info)),
-                                        Rect {
-                                            y: footer.y + access_row,
-                                            height,
-                                            ..footer
-                                        },
-                                    );
-                                    access_row += height;
-                                }
-                            }
-                            self.draw_shortcuts(
-                                f,
-                                keys,
-                                Rect::new(
-                                    footer.x,
-                                    footer.y + access_row,
-                                    footer.width,
-                                    footer.height - access_row,
-                                ),
-                            );
-                        }
-                        Err(error) => f.render_widget(
-                            Paragraph::new(vec![
-                                Line::from(row.name.as_str()).bold(),
-                                Line::from(error.as_str()).red(),
-                            ])
-                            .wrap(Wrap { trim: true }),
-                            inner,
-                        ),
-                    }
-                }
-            }
+                .min((rows.len() as u16).saturating_sub(screen.height));
+            f.render_widget(Clear, screen);
+            f.render_widget(
+                Paragraph::new(rows)
+                    .scroll((self.help_scroll, 0))
+                    .style(Style::new().fg(PICKER_TEXT).bg(PICKER_BASE)),
+                screen,
+            );
+            return;
         }
-        f.render_widget(Line::from(self.status.as_str()).fg(PICKER_GOLD), status);
+        // Headings, when the hosts come from more than one group.
+        let groups = visible.iter().map(|&i| self.group(i)).collect::<Vec<_>>();
+        let headed = groups.windows(2).any(|pair| pair[0] != pair[1]);
+        // Less the selection mark and a column of margin.
+        let row_width = list_area.width.saturating_sub(3);
+        let mut items = Vec::new();
+        for (position, &row) in visible.iter().enumerate() {
+            if headed && (position == 0 || groups[position] != groups[position - 1]) {
+                let count = groups.iter().filter(|g| **g == groups[position]).count();
+                items.push(ListItem::new(self.group_line(
+                    row,
+                    count,
+                    list_area.width.saturating_sub(3),
+                )));
+                self.display.push(None);
+            }
+            let mut line = self.rows[row].line(self.icons);
+            if headed {
+                line.spans.insert(0, Span::raw(" "));
+            }
+            if let Some((dot, colour, _)) = self.info.get(&self.rows[row].name).and_then(host_state)
+            {
+                let used = line.width() + 1;
+                line.spans.push(Span::raw(
+                    " ".repeat(usize::from(row_width).saturating_sub(used).max(1)),
+                ));
+                line.spans.push(Span::raw(dot).fg(colour));
+            }
+            items.push(ListItem::new(line));
+            self.display.push(Some(position));
+        }
+        if items.is_empty() {
+            let empty = if self.rows.is_empty() && self.discovers {
+                "No hosts yet."
+            } else if self.rows.is_empty() {
+                self.status.as_str()
+            } else {
+                "No consoles match this search."
+            };
+            f.render_widget(
+                Paragraph::new(empty)
+                    .fg(PICKER_MUTED)
+                    .wrap(Wrap { trim: true }),
+                list_area,
+            );
+        } else if !list_area.is_empty() {
+            self.list_area = list_area;
+            let shown = self
+                .state
+                .selected()
+                .and_then(|position| self.display.iter().position(|d| *d == Some(position)));
+            self.list_state.select(shown);
+            let list = List::new(items)
+                .highlight_symbol(if self.focused_view.is_none() {
+                    Line::from("▌ ".fg(PICKER_MINT))
+                } else {
+                    Line::from("  ")
+                })
+                .highlight_style(Style::new().bg(PICKER_SELECTION).bold());
+            f.render_stateful_widget(list, list_area, &mut self.list_state);
+        }
+        if let Some(area) = details {
+            self.draw_details(f, area, selected);
+        }
+        let mut status_line = vec![Span::raw(self.status.as_str()).fg(PICKER_GOLD)];
+        if self.status.is_empty() {
+            status_line.clear();
+        }
+        f.render_widget(Line::from(status_line), status);
         let tail = self
             .filter
             .chars()
@@ -1160,6 +1139,11 @@ impl Picker {
             .into_iter()
             .rev()
             .collect::<String>();
+        let placeholder = if self.filter.is_empty() && !self.filtering {
+            Span::raw("filter").fg(PICKER_BORDER)
+        } else {
+            Span::raw("")
+        };
         f.render_widget(
             Line::from(vec![
                 if self.filtering {
@@ -1168,29 +1152,280 @@ impl Picker {
                     Span::raw("❯ ").fg(PICKER_MUTED)
                 },
                 Span::raw(tail),
+                placeholder,
                 Span::raw(if self.filtering { "▏" } else { "" }),
             ]),
             filter,
         );
     }
+
+    /// The Details pane: the host, its connections and what discovery knows.
+    fn draw_details(&mut self, f: &mut ratatui::Frame, area: Rect, selected: Option<usize>) {
+        let row = selected.map(|i| &self.rows[i]);
+        let accent = if row.is_some_and(|row| row.console.is_err()) {
+            Color::Red
+        } else if self.focused_view.is_some() {
+            PICKER_FOCUS
+        } else {
+            PICKER_BORDER
+        };
+        let mut frame = Block::new()
+            .border_type(BorderType::Rounded)
+            .style(Style::new().bg(PICKER_PANEL))
+            .border_style(Style::new().fg(accent));
+        frame = if area.height >= 3 && area.width >= 6 {
+            frame
+                .borders(Borders::ALL)
+                .title(Span::raw(" Details ").fg(PICKER_TEXT).bold())
+        } else {
+            frame.borders(Borders::NONE)
+        };
+        let outer = frame.inner(area);
+        f.render_widget(frame, area);
+        // A column of air inside the frame.
+        let inner = Rect {
+            x: outer.x + u16::from(outer.width > 20),
+            width: outer.width - 2 * u16::from(outer.width > 20),
+            ..outer
+        };
+        let Some(row) = row else {
+            return;
+        };
+        let c = match &row.console {
+            Ok(c) => c,
+            Err(error) => {
+                f.render_widget(
+                    Paragraph::new(vec![
+                        Line::from(row.name.as_str()).bold(),
+                        Line::from(error.as_str()).red(),
+                    ])
+                    .wrap(Wrap { trim: true }),
+                    inner,
+                );
+                return;
+            }
+        };
+        let info = self.info.get(&row.name);
+        let n = c.views.len() as u16;
+        let h = inner.height;
+        let heading = match h {
+            0 => 0,
+            1..=3 => 1,
+            _ => 2,
+        };
+        let rule = u16::from(h > heading + 1);
+        let shown = n.min(h.saturating_sub(heading + rule));
+        let [header, section, views, rest] = Layout::vertical([
+            Constraint::Length(heading),
+            Constraint::Length(rule),
+            Constraint::Length(shown),
+            Constraint::Min(0),
+        ])
+        .areas(inner);
+
+        // The host: its name and state, then its type and description.
+        let mut title = vec![Span::raw(row.name.as_str()).bold().fg(PICKER_MINT)];
+        let badge = info.and_then(host_state);
+        let mut kind = Vec::new();
+        if self.icons {
+            kind.push(Span::raw(crate::icons::glyph(c.kind)).fg(kind_colour(c.kind)));
+            kind.push(Span::raw(" "));
+        }
+        kind.push(Span::raw(c.kind.as_str()).fg(PICKER_TEXT));
+        if let Some(description) = &c.description {
+            kind.push(Span::raw(" · ").fg(PICKER_MUTED));
+            kind.push(Span::raw(description.as_str()).fg(PICKER_MUTED));
+        }
+        if c.read_only {
+            kind.push(Span::raw(" · ").fg(PICKER_MUTED));
+            kind.push(Span::raw("read-only").fg(PICKER_GOLD));
+        }
+        let mut lines = Vec::new();
+        if heading == 1 {
+            title.push(Span::raw("  "));
+            title.extend(kind.clone());
+        }
+        if let Some((dot, colour, text)) = &badge {
+            let used = Line::from(title.clone()).width() + text.len() + 2;
+            if used < usize::from(header.width) {
+                title.push(Span::raw(" ".repeat(usize::from(header.width) - used)));
+                title.push(Span::raw(*dot).fg(*colour));
+                title.push(Span::raw(format!(" {text}")).fg(*colour).bold());
+            }
+        }
+        lines.push(Line::from(title));
+        if heading == 2 {
+            lines.push(Line::from(kind));
+        }
+        f.render_widget(Paragraph::new(lines), header);
+        if rule > 0 {
+            f.render_widget(rule_line("Connections", section.width, Vec::new()), section);
+        }
+
+        self.view_area = views;
+        self.view_offset = self.focused_view.map_or(0, |index| {
+            (index + 1).saturating_sub(usize::from(views.height))
+        });
+        let lines = c
+            .views
+            .iter()
+            .enumerate()
+            .skip(self.view_offset)
+            .map(|(i, view)| {
+                let focused = self.focused_view == Some(i);
+                let line = Line::from(vec![
+                    if focused {
+                        Span::raw(" ▶ ").fg(PICKER_FOCUS)
+                    } else {
+                        Span::raw(" • ").fg(PICKER_MINT)
+                    },
+                    Span::raw(connection_label(c.kind, view.kind)),
+                    if i == 0 && c.views.len() > 1 {
+                        Span::raw("  (default)").fg(PICKER_GOLD)
+                    } else {
+                        Span::raw("")
+                    },
+                ]);
+                if focused {
+                    line.style(Style::new().bg(PICKER_SELECTION).bold())
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>();
+        f.render_widget(Paragraph::new(lines), views);
+        if let Some(info) = info
+            && rest.height >= 3
+        {
+            f.render_widget(Paragraph::new(server_lines(info, rest.width)), rest);
+        }
+    }
+}
+
+/// The top and bottom rows around a console pane (serial, SSH, log): the
+/// host and the view on a panel-coloured bar, and the keys below. NOTE
+/// takes the place of the keys' start, in gold, when set.
+fn draw_pane_chrome(
+    frame: &mut ratatui::Frame,
+    [header, footer]: [Rect; 2],
+    name: &str,
+    title: &str,
+    chips: &[(&str, &str)],
+    note: Option<&str>,
+) {
+    if !header.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::raw(" ● ").fg(PICKER_MINT),
+                Span::raw(name.to_string()).fg(PICKER_TEXT).bold(),
+                Span::raw(" · ").fg(PICKER_MUTED),
+                Span::raw(title.to_string()).fg(PICKER_FOCUS),
+            ]))
+            .style(Style::new().bg(PICKER_PANEL)),
+            header,
+        );
+    }
+    if !footer.is_empty() {
+        let mut spans = vec![Span::raw(" ")];
+        if let Some(note) = note {
+            spans.push(Span::raw(note.to_string()).fg(PICKER_GOLD).bold());
+            spans.push(Span::raw("   "));
+        }
+        for (key, label) in chips {
+            if !key.is_empty() {
+                spans.extend(
+                    key_chip(key, label)
+                        .spans
+                        .into_iter()
+                        .map(|span| Span::styled(span.content.into_owned(), span.style)),
+                );
+                spans.push(Span::raw("  "));
+            }
+        }
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(Style::new().bg(PICKER_BASE)),
+            footer,
+        );
+    }
+}
+
+/// A coloured key and what it does, for the key hints.
+fn key_chip<'a>(key: &'a str, label: &'a str) -> Line<'a> {
+    Line::from(vec![
+        Span::raw(key).fg(PICKER_GOLD).bg(PICKER_SELECTION).bold(),
+        Span::raw(format!(" {label}")).fg(PICKER_MUTED),
+    ])
+}
+
+/// `┄ TITLE ┄┄┄┄`, as wide as WIDTH.
+fn rule_line<'a>(title: &'a str, width: u16, extra: Vec<Span<'a>>) -> Line<'a> {
+    let mut spans = vec![
+        Span::raw("┄ ").fg(PICKER_BORDER),
+        Span::raw(title).fg(PICKER_FOCUS).bold(),
+    ];
+    spans.extend(extra);
+    spans.push(Span::raw(" "));
+    let used = Line::from(spans.clone()).width();
+    spans.push(Span::raw("┄".repeat(usize::from(width).saturating_sub(used))).fg(PICKER_BORDER));
+    Line::from(spans)
+}
+
+/// The provider's name, as shown in headings.
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Vnc => "VNC",
+        Kind::Rdp => "RDP",
+        Kind::Pikvm => "PiKVM",
+        Kind::Openstack => "OpenStack",
+        Kind::Oci => "OCI",
+        Kind::Command => "Command",
+        Kind::Ssh => "SSH",
+    }
+}
+
+fn kind_colour(kind: Kind) -> Color {
+    match kind {
+        Kind::Pikvm => Color::Cyan,
+        kind => crate::icons::palette(kind).0,
+    }
+}
+
+/// A dot, its colour and the state discovery reported, when it did.
+fn host_state(info: &Info) -> Option<(&'static str, Color, String)> {
+    let state = info
+        .details
+        .iter()
+        .find(|(label, _)| label == "Status")?
+        .1
+        .to_uppercase();
+    let (dot, colour) = match state.as_str() {
+        "ACTIVE" | "RUNNING" => ("●", Color::Rgb(126, 211, 135)),
+        "SHUTOFF" | "STOPPED" | "SHELVED" | "SHELVED_OFFLOADED" | "SUSPENDED" | "PAUSED" => {
+            ("○", PICKER_MUTED)
+        }
+        "ERROR" | "FAILED" | "TERMINATED" => ("●", Color::Rgb(239, 113, 113)),
+        _ => ("◐", PICKER_GOLD),
+    };
+    Some((dot, colour, state))
 }
 
 /// The "Server" part of the details pane.
-fn server_lines(info: &Info) -> Vec<Line<'_>> {
-    let mut heading = vec![Span::raw("Server").fg(PICKER_FOCUS).bold()];
-    if info.outdated {
-        heading.push(Span::raw("  (outdated)").fg(PICKER_GOLD));
-    }
+fn server_lines(info: &Info, width: u16) -> Vec<Line<'_>> {
+    let outdated = if info.outdated {
+        vec![Span::raw(" (outdated)").fg(PICKER_GOLD)]
+    } else {
+        Vec::new()
+    };
     let details = info
         .details
         .iter()
         .map(|(label, value)| (label.as_str(), value.as_str()))
         .chain([("Source", info.source.as_str())]);
-    [Line::default(), Line::from(heading)]
+    [Line::default(), rule_line("Server", width, outdated)]
         .into_iter()
         .chain(details.map(|(label, value)| {
             Line::from(vec![
-                Span::raw(format!("{label:8} ")).fg(PICKER_MUTED),
+                Span::raw(format!(" {label:8} ")).fg(PICKER_MUTED),
                 Span::raw(value),
             ])
         }))
@@ -1791,7 +2026,7 @@ host = "10.9.9.9"
                 details: vec![("FIP".into(), "192.0.2.7".into())],
             },
         )]);
-        picker.step(2);
+        picker.step(1);
         picker.reload(&config(), info);
         assert_eq!(picker.selected(), Some(2));
         let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 25)).unwrap();
@@ -1813,7 +2048,8 @@ host = "10.9.9.9"
     #[test]
     fn the_picker_filters_by_name_and_description() {
         let mut p = Picker::new(&config(), false);
-        assert_eq!(p.visible().len(), 3);
+        // Grouped by type; the console that does not resolve comes last.
+        assert_eq!(p.visible(), [1, 2, 0]);
         p.filter = "desk".into();
         assert_eq!(p.visible(), [1]);
         p.filter = "WEB".into();
@@ -1866,7 +2102,6 @@ host = "10.9.9.9"
         let keys = Keys::new(&Default::default()).unwrap();
         let mut picker = Picker::new(&config(), false);
         picker.icons = true;
-        picker.step(1);
         for (w, h) in [(1, 1), (46, 10), (65, 22), (100, 25)] {
             use ratatui::backend::TestBackend;
             let mut terminal = ratatui::Terminal::new(TestBackend::new(w, h)).unwrap();
@@ -1883,24 +2118,32 @@ host = "10.9.9.9"
                 assert!(rendered.contains("Details"), "{rendered}");
                 assert!(rendered.contains("the lab desktop"), "{rendered}");
                 assert!(rendered.contains("Connections"), "{rendered}");
-                let blank = (picker.view_area.x, picker.view_area.y - 2);
+                let rule = (picker.view_area.x, picker.view_area.y - 1);
                 assert_eq!(
-                    terminal.backend().buffer().cell(blank).unwrap().symbol(),
-                    " "
+                    terminal.backend().buffer().cell(rule).unwrap().symbol(),
+                    "┄"
                 );
+                assert!(
+                    rendered.contains("╭") && rendered.contains("╯"),
+                    "{rendered}"
+                );
+                // The groups have headings.
+                assert!(rendered.contains("OpenStack"), "{rendered}");
+                assert!(rendered.contains("Invalid"), "{rendered}");
                 assert!(rendered.contains("• VNC"), "{rendered}");
                 assert!(!rendered.contains("(default)"), "{rendered}");
                 assert!(!rendered.contains("openstack"), "{rendered}");
                 let kind = console_core::config::Kind::Vnc;
                 let buffer = terminal.backend().buffer();
+                // Below the VNC heading, after the selection mark and the indent.
                 let host_row = picker.list_area.y + 1;
-                let glyph = buffer.cell((picker.list_area.x + 2, host_row)).unwrap();
+                let glyph = buffer.cell((picker.list_area.x + 3, host_row)).unwrap();
                 assert_eq!(glyph.symbol(), crate::icons::glyph(kind));
                 assert_eq!(glyph.fg, crate::icons::palette(kind).0);
                 let name = buffer
                     .cell((
                         picker.list_area.x
-                            + 2
+                            + 3
                             + Line::raw(crate::icons::glyph(kind)).width() as u16
                             + 1,
                         host_row,
@@ -1928,7 +2171,7 @@ host = "10.9.9.9"
     fn picker_mouse_uses_the_visible_row_offset() {
         let mut picker = Picker::new(&config(), false);
         picker.list_area = Rect::new(4, 4, 20, 1);
-        *picker.state.offset_mut() = 1;
+        *picker.list_state.offset_mut() = 1;
         let click = MouseEvent {
             kind: MouseEventKind::Down(MouseButton::Left),
             column: 4,
@@ -1936,7 +2179,7 @@ host = "10.9.9.9"
             modifiers: KeyModifiers::NONE,
         };
         assert_eq!(picker.mouse(click), None);
-        assert_eq!(picker.selected(), Some(1));
+        assert_eq!(picker.selected(), Some(2));
         assert_eq!(
             picker.mouse(MouseEvent {
                 kind: MouseEventKind::Up(MouseButton::Left),
@@ -1950,6 +2193,20 @@ host = "10.9.9.9"
             ..click
         };
         assert_eq!(picker.mouse(scroll), None);
+        assert_eq!(picker.selected(), Some(0));
+        // With headings, a click on one selects nothing.
+        picker.display = vec![None, Some(0), Some(1)];
+        picker.list_area = Rect::new(4, 4, 20, 3);
+        *picker.list_state.offset_mut() = 0;
+        assert_eq!(picker.mouse(click), None);
+        assert_eq!(picker.selected(), Some(0));
+        assert_eq!(
+            picker.mouse(MouseEvent {
+                row: click.row + 2,
+                ..click
+            }),
+            None
+        );
         assert_eq!(picker.selected(), Some(2));
     }
 
@@ -1957,7 +2214,7 @@ host = "10.9.9.9"
     fn detail_pane_focus_and_mouse_address_the_exact_view() {
         use ratatui::backend::TestBackend;
         let mut picker = Picker::new(&config(), false);
-        picker.step(2);
+        picker.step(1);
         let keys = Keys::new(&Default::default()).unwrap();
         let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 25)).unwrap();
         terminal.draw(|f| picker.draw(f, &keys)).unwrap();
@@ -1999,21 +2256,21 @@ host = "10.9.9.9"
         use ratatui::backend::TestBackend;
         let keys = Keys::new(&Default::default()).unwrap();
         let mut picker = Picker::new(&config(), false);
-        picker.step(2);
+        picker.step(1);
         for (width, height, side) in [(50, 9, true), (50, 25, false)] {
             let mut terminal = ratatui::Terminal::new(TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
             assert!(!picker.list_area.is_empty() && !picker.view_area.is_empty());
             let buffer = terminal.backend().buffer();
-            assert!(
-                (height - 2..height).any(|y| buffer[(picker.view_area.x, y)].symbol() == "?"
-                    && buffer[(picker.view_area.x + 9, y)].symbol() == "e")
-            );
+            // The key hints take the bottom row of the screen.
+            assert_eq!(buffer[(1, height - 1)].symbol(), "?");
+            assert_eq!(buffer[(3, height - 1)].symbol(), "k");
             if side {
                 assert!(picker.view_area.x >= picker.list_area.right());
-                assert_eq!(picker.list_area.width, 24);
+                // 24 columns, less the frame.
+                assert_eq!(picker.list_area.width, 22);
                 assert_eq!(picker.filter_area.right(), picker.list_area.right());
-                assert_eq!(picker.filter_area.bottom(), height);
+                assert_eq!(picker.filter_area.bottom(), height - 2);
                 assert!(picker.filter_area.right() <= picker.view_area.x);
             } else {
                 assert!(picker.view_area.y >= picker.filter_area.bottom());
@@ -2035,7 +2292,7 @@ host = "10.9.9.9"
         let keys = Keys::new(&Default::default()).unwrap();
         for height in [9, 25] {
             let mut picker = Picker::new(&config(), false);
-            picker.step(2);
+            picker.step(1);
             let mut terminal = ratatui::Terminal::new(TestBackend::new(50, height)).unwrap();
             terminal.draw(|frame| picker.draw(frame, &keys)).unwrap();
             let divider = picker.divider.unwrap();

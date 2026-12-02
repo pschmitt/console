@@ -7,11 +7,10 @@ use console_core::endpoint::OpenStackConsole;
 use console_core::serial::LogTail;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::layout::{Constraint, Layout};
-use ratatui::style::Stylize;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 
-use super::{Action, Exit, Keys, Screen, view_exit};
+use super::{Action, Exit, Keys, Screen, draw_pane_chrome, view_exit};
 
 pub(super) fn show(
     screen: &mut Screen,
@@ -53,10 +52,6 @@ pub(super) fn show(
                     Constraint::Length(1),
                 ])
                 .areas(frame.area());
-                frame.render_widget(
-                    Line::from(format!(" {name} · OpenStack log")).bold().cyan(),
-                    header,
-                );
                 page = usize::from(body.height).max(1);
                 let from = lines.len().saturating_sub(page + from_bottom);
                 let text = lines
@@ -66,24 +61,20 @@ pub(super) fn show(
                     .map(|line| Line::raw(line.as_str()))
                     .collect::<Vec<_>>();
                 frame.render_widget(Paragraph::new(text), body);
-                let hint = match &status {
-                    Some(status) => Line::raw(status).yellow(),
-                    None => {
-                        let mut spans = vec![
-                            Span::raw(format!(" {} back", keys.hint(Action::Detach))),
-                            Span::raw(format!("   {} refresh", keys.hint(Action::Restart))),
-                        ];
-                        if more {
-                            spans.push(Span::raw(format!(
-                                "   {} next view",
-                                keys.hint(Action::Next)
-                            )));
-                        }
-                        spans.push(Span::raw(format!("   {} quit", keys.hint(Action::Quit))));
-                        Line::from(spans).dim()
-                    }
-                };
-                frame.render_widget(hint, footer);
+                let next = if more { keys.hint(Action::Next) } else { "" };
+                draw_pane_chrome(
+                    frame,
+                    [header, footer],
+                    name,
+                    "OpenStack log",
+                    &[
+                        (keys.hint(Action::Detach), "back"),
+                        (keys.hint(Action::Restart), "refresh"),
+                        (next, "next view"),
+                        (keys.hint(Action::Quit), "quit"),
+                    ],
+                    status.as_deref(),
+                );
             })?;
         }
         if !event::poll(Duration::from_millis(100))? {

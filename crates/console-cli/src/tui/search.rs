@@ -15,15 +15,16 @@ use console_core::search::{self, Found, Progress, Results};
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, BorderType, List, ListItem, ListState, Paragraph};
 
 use super::keys::{Action, Keys};
 use super::{
     PICKER_BASE, PICKER_BORDER, PICKER_FOCUS, PICKER_GOLD, PICKER_MINT, PICKER_MUTED, PICKER_PANEL,
-    PICKER_SELECTION, PICKER_TEXT, Screen, connection_label, is_interrupt, server_lines,
+    PICKER_SELECTION, PICKER_TEXT, Screen, connection_label, is_interrupt, key_chip, rule_line,
+    server_lines,
 };
 
 /// How long a host stays selected before more is asked about it.
@@ -173,8 +174,8 @@ impl View<'_> {
         } else {
             Layout::vertical([Constraint::Percentage(55), Constraint::Min(0)]).areas(main)
         };
-        let frame = Block::new()
-            .borders(Borders::TOP)
+        let frame = Block::bordered()
+            .border_type(BorderType::Rounded)
             .style(Style::new().bg(PICKER_PANEL))
             .border_style(Style::new().fg(PICKER_FOCUS))
             .title(Line::from(vec![
@@ -217,12 +218,17 @@ impl View<'_> {
                 .highlight_style(Style::new().bg(PICKER_SELECTION).bold());
             f.render_stateful_widget(items, inner, &mut self.state);
         }
-        let frame = Block::new()
-            .borders(Borders::TOP | Borders::LEFT)
+        let frame = Block::bordered()
+            .border_type(BorderType::Rounded)
             .style(Style::new().bg(PICKER_PANEL))
             .border_style(Style::new().fg(PICKER_BORDER))
             .title(Span::raw(" Details ").bold());
         let inner = frame.inner(detail);
+        let inner = Rect {
+            x: inner.x + u16::from(inner.width > 20),
+            width: inner.width - 2 * u16::from(inner.width > 20),
+            ..inner
+        };
         f.render_widget(frame, detail);
         if let Some(found) = self.selected() {
             let basic = Info {
@@ -235,16 +241,21 @@ impl View<'_> {
                 Some(Err(error)) => (&basic, Some(error.as_str())),
                 None => (&basic, Some("Loading details…")),
             };
-            let mut lines = vec![Line::from(vec![
-                Span::raw("Host   ").fg(PICKER_MUTED),
+            let mut lines = vec![Line::from(
                 Span::raw(found.host.name.as_str()).fg(PICKER_MINT).bold(),
-            ])];
-            lines.push(Line::default());
-            lines.push(Line::from("Connections").fg(PICKER_FOCUS).bold());
+            )];
+            lines.push(Line::from(
+                Span::raw(format!("{} · {}", found.provider, found.account)).fg(PICKER_MUTED),
+            ));
+            lines.push(rule_line("Connections", inner.width, Vec::new()));
             match found.console(self.config) {
                 Ok(console) => lines.extend(console.views.iter().enumerate().map(|(i, v)| {
                     let line = Line::from(vec![
-                        Span::raw("  • ").fg(PICKER_MINT),
+                        if i == self.view {
+                            Span::raw(" ▶ ").fg(PICKER_FOCUS)
+                        } else {
+                            Span::raw(" • ").fg(PICKER_MINT)
+                        },
                         Span::raw(connection_label(console.kind, v.kind)),
                     ]);
                     if i == self.view {
@@ -255,7 +266,7 @@ impl View<'_> {
                 })),
                 Err(error) => lines.push(Line::from(format!("{error:#}")).red()),
             }
-            lines.extend(server_lines(info));
+            lines.extend(server_lines(info, inner.width));
             if let Some(note) = note {
                 lines.push(Line::from(note).fg(PICKER_GOLD));
             }
@@ -281,7 +292,7 @@ impl View<'_> {
             ]),
             input,
         );
-        let mut footer = Vec::new();
+        let mut footer = vec![Span::raw(" ")];
         for (key, label) in [
             (keys.hint(Action::Open), "open"),
             ("Tab", "connection"),
@@ -290,8 +301,8 @@ impl View<'_> {
             (keys.hint(Action::Quit), "exit"),
         ] {
             if !key.is_empty() {
-                footer.push(Span::raw(key).fg(PICKER_GOLD).bg(PICKER_SELECTION).bold());
-                footer.push(Span::raw(format!(" {label}   ")).fg(PICKER_MUTED));
+                footer.extend(key_chip(key, label).spans);
+                footer.push(Span::raw("  "));
             }
         }
         f.render_widget(Line::from(footer), hints);

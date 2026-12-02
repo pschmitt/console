@@ -11,10 +11,11 @@ use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style, Stylize};
-use ratatui::text::Line;
+use ratatui::style::{Color, Modifier, Style};
 
-use super::{Action, BracketedPaste, DOUBLE_ESCAPE_WINDOW, Exit, Keys, Screen, view_exit};
+use super::{
+    Action, BracketedPaste, DOUBLE_ESCAPE_WINDOW, Exit, Keys, Screen, draw_pane_chrome, view_exit,
+};
 
 const INPUT_LIMIT: usize = 1024 * 1024;
 
@@ -70,32 +71,28 @@ pub(super) fn show(
         if std::mem::take(&mut dirty) {
             screen.terminal().draw(|frame| {
                 let [header, body, footer] = regions(frame.area());
-                frame.render_widget(
-                    Line::from(format!(" {name} · {title}")).bold().cyan(),
-                    header,
-                );
                 draw(frame, body, parser.screen());
-                let next = if more {
-                    format!("   {} next view", keys.hint(Action::Next))
+                let note =
+                    ended.map(|code| format!("exited with status {code} · any key goes back"));
+                let back = if ended.is_some() {
+                    ""
                 } else {
-                    String::new()
+                    keys.hint(Action::Detach)
                 };
-                let footer_line = match ended {
-                    Some(code) => Line::from(format!(
-                        " exited with status {code}   any key back   {} reconnect{next}   {} quit",
-                        keys.hint(Action::Restart),
-                        keys.hint(Action::Quit),
-                    ))
-                    .yellow(),
-                    None => Line::from(format!(
-                        " {} back   {} reconnect{next}   {} quit",
-                        keys.hint(Action::Detach),
-                        keys.hint(Action::Restart),
-                        keys.hint(Action::Quit),
-                    ))
-                    .dim(),
-                };
-                frame.render_widget(footer_line, footer);
+                let next = if more { keys.hint(Action::Next) } else { "" };
+                draw_pane_chrome(
+                    frame,
+                    [header, footer],
+                    name,
+                    title,
+                    &[
+                        (back, "back"),
+                        (keys.hint(Action::Restart), "reconnect"),
+                        (next, "next view"),
+                        (keys.hint(Action::Quit), "quit"),
+                    ],
+                    note.as_deref(),
+                );
             })?;
         }
         if !event::poll(Duration::from_millis(25))? {

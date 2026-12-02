@@ -153,7 +153,10 @@ longer names. Drag the divider to resize the panes.
 The selected-console pane shows the
 provider type. The filter field starts focused and narrows the list as you
 type. Use the arrow keys and Enter to open a match. Esc clears the filter.
-The bottom of Details shows picker shortcuts when space permits. Press `?` for the full key guide.
+The hosts are grouped by type, configured ones first, then those of each
+`[discover]` section; a dot after a discovered host shows its state (green:
+running, grey: stopped, red: failed). The bottom row shows the main keys
+when space permits. Press `?` for the full key guide.
 
 For a one-off connection, enter a host or `host:port` for VNC, or a URI such
 as `rdp://example.com`, `oci://web-1`, or `openstack://web-1?cloud=lab`.
