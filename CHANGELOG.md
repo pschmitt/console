@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add `--rdp`, `--serial`, `--log` (`--logs`) and `--ssh`, like `--vnc`; with one of them (or `--view`), name completion offers only the consoles that have that view.
+- Start and stop commands run behind the loading screen in the picker instead of freezing it; Ctrl+C or Esc cancels them. Ctrl+C while a graphical console connects goes back to the picker instead of quitting Console.
+
 - Restyle the TUI: framed, rounded panes; hosts grouped by type and discovery section with counts and state dots; a Details pane with the host's state, section rules and a ▶ on the chosen connection; key hints on the bottom row; and matching header and key bars on the serial, SSH and log panes and in the global search.
 
 - Add SSH sessions: the `ssh` console type, and an `ssh` view for every other console (an `ssh` section with `host`, `port`, `user`, `identity`, `jump` and `options`). OpenStack servers and OCI instances are reached at their floating or public address by default; `{fip}`, `{ip}`, `{address}` and `{name}` build other hosts. In the picker the session runs inside the TUI, and `ssh://USER@HOST:PORT` opens one ad hoc.

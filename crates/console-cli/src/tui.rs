@@ -224,8 +224,11 @@ fn viewer_loop(
                 if !bare_escape && escape.take().is_some_and(|pending| pending.forward) {
                     viewer.send_key(KeyCode::Esc, KeyModifiers::NONE);
                 }
-                if keys.is(Action::Quit, k) || (!viewer.framed() && is_interrupt(k)) {
+                if keys.is(Action::Quit, k) {
                     break Exit::Quit;
+                } else if !viewer.framed() && is_interrupt(k) {
+                    // Ctrl+C cancels the connection, not Console.
+                    break Exit::Back;
                 } else if keys.is(Action::Detach, k) {
                     break Exit::Back;
                 } else if keys.is(Action::ToggleInput, k) {
@@ -346,6 +349,69 @@ fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) 
         (exit, Ok(0)) => Ok(exit.unwrap_or(Exit::Back)),
         (_, Ok(code)) => anyhow::bail!("OCI serial console exited with status {code}"),
         (_, Err(error)) => Err(error),
+    }
+}
+
+/// Run a lifecycle command of NAME behind the loading screen. Ctrl+C or Esc
+/// stops it (its whole process group) and goes back to the picker.
+fn run_hook(screen: &mut Screen, name: &str, field: &str, command: &str) -> Result<()> {
+    let mut child = crate::run::spawn_hook(field, command)?;
+    let started = Instant::now();
+    let (heading, note) = if field == "start_command" {
+        (format!("Preparing {name}"), "running the start command")
+    } else {
+        (format!("Cleaning up {name}"), "running the stop command")
+    };
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return crate::run::hook_result(field, status);
+        }
+        screen.terminal().draw(|frame| {
+            let mut lines = loading_screen(&heading, note, started.elapsed(), "");
+            lines.truncate(4);
+            let cancel = if field == "start_command" {
+                "Ctrl+C or Esc cancels"
+            } else {
+                "Ctrl+C or Esc skips"
+            };
+            lines.push(Line::from(cancel.dim()));
+            render_loading(frame, frame.area(), lines);
+        })?;
+        if event::poll(Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+            && (is_interrupt(key) || key.code == KeyCode::Esc)
+        {
+            let group = -(child.id() as i32);
+            // SAFETY: kill(2) on the hook's own process group.
+            unsafe { libc::kill(group, libc::SIGTERM) };
+            if child.wait_timeout_ms(1000).is_none() {
+                // SAFETY: as above.
+                unsafe { libc::kill(group, libc::SIGKILL) };
+                let _ = child.wait();
+            }
+            anyhow::bail!("{field} cancelled");
+        }
+    }
+}
+
+/// Waiting for a child with a deadline.
+trait WaitTimeout {
+    fn wait_timeout_ms(&mut self, ms: u64) -> Option<std::process::ExitStatus>;
+}
+
+impl WaitTimeout for std::process::Child {
+    fn wait_timeout_ms(&mut self, ms: u64) -> Option<std::process::ExitStatus> {
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        loop {
+            if let Ok(Some(status)) = self.try_wait() {
+                return Some(status);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -1906,35 +1972,40 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
             continue;
         }
         let mut quit = false;
-        let result = crate::run::session(&console, || {
-            let mut view = console.views[index].clone();
-            loop {
-                let more = console.views.len() > 1;
-                let exit = if let Some(endpoint) = openstack_log(&view) {
-                    log::show(&mut screen, &console.name, endpoint, more, &keys)?
-                } else if matches!(view.target, Target::OciSerial(_)) {
-                    oci_serial(&mut screen, &console, &view, &keys)?
-                } else if let Target::Ssh(target) = &view.target {
-                    ssh_session(&mut screen, &console, target, &keys)?
-                } else if view.target.graphical() {
-                    viewer_loop(&mut screen, &console, &view, more, &keys, fullscreen)?
-                } else {
-                    break screen.suspend(|| crate::run::external(&console, &view));
-                };
-                match exit {
-                    Exit::Back => break Ok(0),
-                    Exit::Restart => {}
-                    Exit::Quit => {
-                        quit = true;
-                        break Ok(0);
-                    }
-                    Exit::Next => {
-                        view = next_view(&console, &view);
-                        unlock(&mut screen, &view)?;
+        let result = crate::run::session_with(
+            &console,
+            &mut screen,
+            |screen, field, command| run_hook(screen, &console.name, field, command),
+            |screen| {
+                let mut view = console.views[index].clone();
+                loop {
+                    let more = console.views.len() > 1;
+                    let exit = if let Some(endpoint) = openstack_log(&view) {
+                        log::show(screen, &console.name, endpoint, more, &keys)?
+                    } else if matches!(view.target, Target::OciSerial(_)) {
+                        oci_serial(screen, &console, &view, &keys)?
+                    } else if let Target::Ssh(target) = &view.target {
+                        ssh_session(screen, &console, target, &keys)?
+                    } else if view.target.graphical() {
+                        viewer_loop(screen, &console, &view, more, &keys, fullscreen)?
+                    } else {
+                        break screen.suspend(|| crate::run::external(&console, &view));
+                    };
+                    match exit {
+                        Exit::Back => break Ok(0),
+                        Exit::Restart => {}
+                        Exit::Quit => {
+                            quit = true;
+                            break Ok(0);
+                        }
+                        Exit::Next => {
+                            view = next_view(&console, &view);
+                            unlock(screen, &view)?;
+                        }
                     }
                 }
-            }
-        });
+            },
+        );
         if quit
             || result
                 .as_ref()

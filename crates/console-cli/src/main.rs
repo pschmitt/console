@@ -69,9 +69,26 @@ struct OpenArgs {
     /// The view to open (default: the console's first)
     #[arg(short, long, value_parser = view_parser(), add = ArgValueCompleter::new(complete_views))]
     view: Option<ViewKind>,
-    /// Open the VNC view (shorthand for --view vnc)
-    #[arg(long, conflicts_with = "view")]
+    /// Open the graphical view (shorthand for --view vnc)
+    #[arg(long, group = "view_flag", conflicts_with = "view")]
     vnc: bool,
+    /// Open the RDP view (shorthand for --view rdp)
+    #[arg(long, group = "view_flag", conflicts_with = "view")]
+    rdp: bool,
+    /// Open the serial console (shorthand for --view serial)
+    #[arg(long, group = "view_flag", conflicts_with = "view")]
+    serial: bool,
+    /// Open the console log (shorthand for --view log)
+    #[arg(
+        long,
+        visible_alias = "logs",
+        group = "view_flag",
+        conflicts_with = "view"
+    )]
+    log: bool,
+    /// Open an SSH session (shorthand for --view ssh)
+    #[arg(long, group = "view_flag", conflicts_with = "view")]
+    ssh: bool,
     /// Open TARGET without a configuration entry, as this type of console
     #[arg(short = 't', long = "type", value_parser = kind_parser())]
     kind: Option<Kind>,
@@ -105,7 +122,20 @@ struct OpenArgs {
 
 impl OpenArgs {
     fn requested_view(&self) -> Option<ViewKind> {
-        self.vnc.then_some(ViewKind::Vnc).or(self.view)
+        self.view_flag().or(self.view)
+    }
+
+    /// The view a shorthand flag (`--vnc`, `--ssh`, ...) asks for.
+    fn view_flag(&self) -> Option<ViewKind> {
+        [
+            (self.vnc, ViewKind::Vnc),
+            (self.rdp, ViewKind::Rdp),
+            (self.serial, ViewKind::Serial),
+            (self.log, ViewKind::Log),
+            (self.ssh, ViewKind::Ssh),
+        ]
+        .into_iter()
+        .find_map(|(set, view)| set.then_some(view))
     }
 }
 
@@ -199,8 +229,8 @@ fn main() -> ExitCode {
             anyhow::anyhow!("--os-project lists a project in the picker: give no target"),
         ),
         None if cli.open.target.is_none() => {
-            if cli.open.vnc {
-                Err(anyhow::anyhow!("--vnc needs a target"))
+            if let Some(view) = cli.open.view_flag() {
+                Err(anyhow::anyhow!("--{} needs a target", view.as_str()))
             } else if cli.open.kind.is_some() {
                 Err(anyhow::anyhow!("--type needs a target"))
             } else {
@@ -256,6 +286,8 @@ struct CompletionContext {
     config: Option<PathBuf>,
     kind: Option<Kind>,
     target: Option<String>,
+    /// The view `--view` or a shorthand (`--vnc`, `--ssh`, ...) asks for.
+    view: Option<ViewKind>,
 }
 
 impl CompletionContext {
@@ -298,6 +330,10 @@ impl CompletionContext {
             match flag {
                 "--config" | "-c" => context.config = value.map(PathBuf::from),
                 "--type" | "-t" => context.kind = value.and_then(|v| v.parse().ok()),
+                "--view" | "-v" => context.view = value.and_then(|v| v.parse().ok()),
+                "--vnc" | "--rdp" | "--serial" | "--log" | "--logs" | "--ssh" => {
+                    context.view = flag[2..].trim_end_matches('s').parse().ok();
+                }
                 _ if !word.starts_with('-') && word != "open" => context.target = Some(word.into()),
                 _ => {}
             }
@@ -336,10 +372,17 @@ fn complete_names(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
         .names()
         .filter(|name| name.starts_with(prefix))
         .filter_map(|name| {
-            config.console(name).ok().map(|console| {
+            let console = config.console(name).ok()?;
+            // With a view asked for, only the consoles that have it.
+            if let Some(view) = context.view
+                && console.view(Some(view)).is_err()
+            {
+                return None;
+            }
+            Some(
                 CompletionCandidate::new(name)
-                    .help(Some(icons::label(console.kind, icons::enabled()).into()))
-            })
+                    .help(Some(icons::label(console.kind, icons::enabled()).into())),
+            )
         })
         .collect()
 }
@@ -666,6 +709,17 @@ mod tests {
             matches!(cli.command, Some(Cmd::Open(args)) if args.requested_view() == Some(ViewKind::Vnc))
         );
         assert!(Cli::try_parse_from(["console", "--vnc", "--view", "serial", "web-1"]).is_err());
+        assert!(Cli::try_parse_from(["console", "--vnc", "--ssh", "web-1"]).is_err());
+        for (flag, view) in [
+            ("--rdp", ViewKind::Rdp),
+            ("--serial", ViewKind::Serial),
+            ("--log", ViewKind::Log),
+            ("--logs", ViewKind::Log),
+            ("--ssh", ViewKind::Ssh),
+        ] {
+            let cli = Cli::try_parse_from(["console", flag, "web-1"]).unwrap();
+            assert_eq!(cli.open.requested_view(), Some(view), "{flag}");
+        }
     }
 
     #[test]

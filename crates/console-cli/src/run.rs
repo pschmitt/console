@@ -154,13 +154,32 @@ fn exit_code(status: ExitStatus) -> i32 {
 }
 
 pub fn session(console: &Console, open: impl FnOnce() -> Result<i32>) -> Result<i32> {
+    if console.start_command.is_some() && std::io::stderr().is_terminal() {
+        eprintln!("console: running the start command of {}…", console.name);
+    }
+    session_with(
+        console,
+        &mut (),
+        |(), field, command| run_hook(field, command),
+        |()| open(),
+    )
+}
+
+/// [`session`], with HOOK running the start and stop commands (the picker
+/// shows them on its loading screen) and STATE passed to both.
+pub fn session_with<S: ?Sized>(
+    console: &Console,
+    state: &mut S,
+    mut hook: impl FnMut(&mut S, &str, &str) -> Result<()>,
+    open: impl FnOnce(&mut S) -> Result<i32>,
+) -> Result<i32> {
     let result = match &console.start_command {
-        Some(command) => run_hook("start_command", command),
+        Some(command) => hook(state, "start_command", command),
         None => Ok(()),
     }
-    .and_then(|()| open());
+    .and_then(|()| open(state));
     let cleanup = match &console.stop_command {
-        Some(command) => run_hook("stop_command", command),
+        Some(command) => hook(state, "stop_command", command),
         None => Ok(()),
     };
     match (result, cleanup) {
@@ -173,15 +192,30 @@ pub fn session(console: &Console, open: impl FnOnce() -> Result<i32>) -> Result<
 }
 
 fn run_hook(field: &str, command: &str) -> Result<()> {
-    let status = Command::new("sh")
+    let status = spawn_hook(field, command)?
+        .wait()
+        .with_context(|| format!("cannot run {field}"))?;
+    hook_result(field, status)
+}
+
+/// Start a lifecycle command: `sh -c`, without terminal input or output, in a
+/// process group of its own so that it can be stopped as a whole.
+pub fn spawn_hook(field: &str, command: &str) -> Result<std::process::Child> {
+    use std::os::unix::process::CommandExt as _;
+    Command::new("sh")
         .arg("-c")
         .arg(command)
         .env_remove("CONSOLE_PASSWORD")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .with_context(|| format!("cannot run {field}"))?;
+        .process_group(0)
+        .spawn()
+        .with_context(|| format!("cannot run {field}"))
+}
+
+/// What a lifecycle command's exit STATUS means.
+pub fn hook_result(field: &str, status: ExitStatus) -> Result<()> {
     if !status.success() {
         bail!("{field} exited with status {}", exit_code(status));
     }
@@ -193,6 +227,59 @@ mod tests {
     use super::*;
     use console_core::config::Config;
     use std::path::Path;
+
+    #[test]
+    fn hooks_run_around_the_session_and_stop_runs_after_a_failed_start() {
+        let mut console = console_core::Config::parse(
+            "[consoles.c]\ntype = \"command\"\ncommand = \"true\"\nstart_command = \"s\"\nstop_command = \"t\"\n",
+            Path::new("c.toml"),
+        )
+        .unwrap()
+        .console("c")
+        .unwrap();
+        let mut calls = Vec::new();
+        let code = session_with(
+            &console,
+            &mut calls,
+            |calls, field, _| {
+                calls.push(field.to_string());
+                Ok(())
+            },
+            |calls| {
+                calls.push("open".into());
+                Ok(0)
+            },
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert_eq!(calls, ["start_command", "open", "stop_command"]);
+        calls.clear();
+        let error = session_with(
+            &console,
+            &mut calls,
+            |calls, field, _| {
+                calls.push(field.to_string());
+                if field == "start_command" {
+                    bail!("start_command cancelled");
+                }
+                Ok(())
+            },
+            |calls| {
+                calls.push("open".into());
+                Ok(0)
+            },
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("cancelled"));
+        assert_eq!(calls, ["start_command", "stop_command"]);
+        console.stop_command = None;
+        calls.clear();
+        let hook = spawn_hook("start_command", "exit 3")
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(hook_result("start_command", hook).is_err());
+    }
 
     #[test]
     fn direct_rbw_commands_prompt_only_when_locked() {

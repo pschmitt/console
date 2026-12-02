@@ -17,6 +17,7 @@ base64.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 console-core.workspace = true
+libc.workspace = true
 ratatui.workspace = true
 rpassword.workspace = true
 shlex = "2"

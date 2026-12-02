@@ -60,3 +60,31 @@ fn zsh_provider_completion_keeps_the_insertion_value_plain() {
     let candidates = complete_in("zsh", &["--type", "open"], 2);
     assert_eq!(candidates, ["openstack:\u{e856} openstack"]);
 }
+
+#[test]
+fn a_view_flag_limits_the_names_to_consoles_with_that_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("console.toml");
+    std::fs::write(
+        &path,
+        "[consoles.lab]\ntype = \"vnc\"\n\
+         [consoles.web]\ntype = \"openstack\"\nviews = [\"log\"]\n\
+         [consoles.shell]\ntype = \"ssh\"\nhost = \"shell.example.com\"\n",
+    )
+    .unwrap();
+    let path = path.to_str().unwrap();
+    let names = |flags: &[&str]| {
+        let mut words = vec!["--config", path];
+        words.extend(flags);
+        words.push("");
+        complete(&words, words.len())
+            .into_iter()
+            .map(|line| line.split('\t').next().unwrap_or_default().to_string())
+            .filter(|name| ["lab", "web", "shell"].contains(&name.as_str()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&["--vnc"]), ["lab"]);
+    assert_eq!(names(&["--logs"]), ["web"]);
+    assert_eq!(names(&["--view", "ssh"]), ["shell"]);
+    assert_eq!(names(&[]).len(), 3);
+}

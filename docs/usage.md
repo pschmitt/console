@@ -41,7 +41,7 @@ A console named like a subcommand (`ls`) is opened with `console open ls`.
 | `-c, --config FILE` | Use FILE instead of the system's and the user's configuration (also `$CONSOLE_CONFIG`) |
 | `-r, --read-only` | Never send keyboard or mouse input |
 | `-v, --view VIEW` | `vnc`, `rdp`, `serial`, `log`, `auto` or `ssh` (default: the console's first view) |
-| `--vnc` | Shorthand for `--view vnc` |
+| `--vnc`, `--rdp`, `--serial`, `--log` (`--logs`), `--ssh` | Shorthands for `--view VIEW`; completion then offers only the consoles that have that view |
 | `-t, --type TYPE` | Open TARGET as an ad-hoc console of this type |
 | `--port PORT` | The VNC or RDP port |
 | `--fullscreen`, `--full`, `--fs` | Hide the graphical viewer top row (default) |
