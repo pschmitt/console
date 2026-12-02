@@ -9,7 +9,7 @@ console completions bash|zsh|fish|elvish|powershell
 ```
 
 Without a target, `console` opens the [picker](#the-picker). With one, it
-opens that console's first view (or the one `--view` names) and returns its
+opens that console's first view (or the one `--mode` names) and returns its
 exit status.
 
 ## Targets
@@ -40,8 +40,8 @@ A console named like a subcommand (`ls`) is opened with `console open ls`.
 | --- | --- |
 | `-c, --config FILE` | Use FILE instead of the system's and the user's configuration (also `$CONSOLE_CONFIG`) |
 | `-r, --read-only` | Never send keyboard or mouse input |
-| `-v, --view VIEW` | `vnc`, `rdp`, `serial`, `log`, `auto` or `ssh` (default: the console's first view) |
-| `--vnc`, `--rdp`, `--serial`, `--log` (`--logs`), `--ssh` | Shorthands for `--view VIEW`; completion then offers only the consoles that have that view |
+| `-m, --mode MODE` | The view to open: `vnc` (`pikvm` for a PiKVM), `rdp`, `serial`, `log`, `auto` or `ssh` (default: the console's first view) |
+| `--vnc`, `--pikvm`, `--rdp`, `--serial`, `--log` (`--logs`), `--ssh` | Shorthands for `--mode MODE`; completion then offers only the consoles that have that view. `--pikvm` is a PiKVM's graphical view, and `--vnc` completes every other graphical console |
 | `-t, --type TYPE` | Open TARGET as an ad-hoc console of this type |
 | `--port PORT` | The VNC or RDP port |
 | `--fullscreen`, `--full`, `--fs` | Hide the graphical viewer top row (default) |

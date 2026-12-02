@@ -73,7 +73,7 @@ EOF
 
 console ls                          # list the configured consoles
 console web-1                       # serial console (Ctrl+] detaches)
-console web-1 --view vnc            # the graphical console instead
+console web-1 --mode vnc            # the graphical console instead
 console --read-only web-1           # watch without typing
 console vnc://127.0.0.1:5901        # an ad-hoc VNC desktop
 console rdp://operator@desktop.example.com  # an ad-hoc RDP desktop

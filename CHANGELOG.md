@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Rename `--view` to `--mode` (`-m`).
+
+- Add `--pikvm` (and `--view pikvm`) for a PiKVM's graphical view; `--vnc` no longer completes PiKVMs.
+
 - Add `--rdp`, `--serial`, `--log` (`--logs`) and `--ssh`, like `--vnc`; with one of them (or `--view`), name completion offers only the consoles that have that view.
 - In the picker, start commands run behind the loading screen instead of freezing it (Ctrl+C or Esc cancels them), and stop commands run in the background while the picker is back, with a "cleaning up" note in its status line. Ctrl+C while a graphical console connects goes back to the picker instead of quitting Console.
 

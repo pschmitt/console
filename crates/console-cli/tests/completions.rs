@@ -46,7 +46,7 @@ fn named_consoles_limit_views_and_provider_settings() {
     .unwrap();
     let path = path.to_str().unwrap();
     assert_eq!(
-        complete(&["open", "--config", path, "web", "--view", ""], 6),
+        complete(&["open", "--config", path, "web", "--mode", ""], 6),
         ["log"]
     );
     assert_eq!(
@@ -69,7 +69,8 @@ fn a_view_flag_limits_the_names_to_consoles_with_that_view() {
         &path,
         "[consoles.lab]\ntype = \"vnc\"\n\
          [consoles.web]\ntype = \"openstack\"\nviews = [\"log\"]\n\
-         [consoles.shell]\ntype = \"ssh\"\nhost = \"shell.example.com\"\n",
+         [consoles.shell]\ntype = \"ssh\"\nhost = \"shell.example.com\"\n\
+         [consoles.kvm]\ntype = \"pikvm\"\nurl = \"https://kvm.example.com\"\npassword_command = \"false\"\n",
     )
     .unwrap();
     let path = path.to_str().unwrap();
@@ -80,11 +81,14 @@ fn a_view_flag_limits_the_names_to_consoles_with_that_view() {
         complete(&words, words.len())
             .into_iter()
             .map(|line| line.split('\t').next().unwrap_or_default().to_string())
-            .filter(|name| ["lab", "web", "shell"].contains(&name.as_str()))
+            .filter(|name| ["lab", "web", "shell", "kvm"].contains(&name.as_str()))
             .collect::<Vec<_>>()
     };
+    // A PiKVM's graphical view is not VNC.
     assert_eq!(names(&["--vnc"]), ["lab"]);
+    assert_eq!(names(&["--pikvm"]), ["kvm"]);
+    assert_eq!(names(&["--mode", "pikvm"]), ["kvm"]);
     assert_eq!(names(&["--logs"]), ["web"]);
-    assert_eq!(names(&["--view", "ssh"]), ["shell"]);
-    assert_eq!(names(&[]).len(), 3);
+    assert_eq!(names(&["--mode", "ssh"]), ["shell"]);
+    assert_eq!(names(&[]).len(), 4);
 }

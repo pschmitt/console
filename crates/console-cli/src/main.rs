@@ -66,19 +66,29 @@ struct OpenArgs {
     /// Never send keyboard or mouse input
     #[arg(short, long)]
     read_only: bool,
-    /// The view to open (default: the console's first)
-    #[arg(short, long, value_parser = view_parser(), add = ArgValueCompleter::new(complete_views))]
+    /// The mode to open the console in, one of its views (default: its
+    /// first)
+    #[arg(
+        short = 'm',
+        long = "mode",
+        value_name = "MODE",
+        value_parser = view_parser(),
+        add = ArgValueCompleter::new(complete_views)
+    )]
     view: Option<ViewKind>,
-    /// Open the graphical view (shorthand for --view vnc)
+    /// Open the graphical view (shorthand for --mode vnc)
     #[arg(long, group = "view_flag", conflicts_with = "view")]
     vnc: bool,
-    /// Open the RDP view (shorthand for --view rdp)
+    /// Open a PiKVM's video and keyboard (shorthand for --mode pikvm)
+    #[arg(long, group = "view_flag", conflicts_with = "view")]
+    pikvm: bool,
+    /// Open the RDP view (shorthand for --mode rdp)
     #[arg(long, group = "view_flag", conflicts_with = "view")]
     rdp: bool,
-    /// Open the serial console (shorthand for --view serial)
+    /// Open the serial console (shorthand for --mode serial)
     #[arg(long, group = "view_flag", conflicts_with = "view")]
     serial: bool,
-    /// Open the console log (shorthand for --view log)
+    /// Open the console log (shorthand for --mode log)
     #[arg(
         long,
         visible_alias = "logs",
@@ -86,7 +96,7 @@ struct OpenArgs {
         conflicts_with = "view"
     )]
     log: bool,
-    /// Open an SSH session (shorthand for --view ssh)
+    /// Open an SSH session (shorthand for --mode ssh)
     #[arg(long, group = "view_flag", conflicts_with = "view")]
     ssh: bool,
     /// Open TARGET without a configuration entry, as this type of console
@@ -128,7 +138,7 @@ impl OpenArgs {
     /// The view a shorthand flag (`--vnc`, `--ssh`, ...) asks for.
     fn view_flag(&self) -> Option<ViewKind> {
         [
-            (self.vnc, ViewKind::Vnc),
+            (self.vnc || self.pikvm, ViewKind::Vnc),
             (self.rdp, ViewKind::Rdp),
             (self.serial, ViewKind::Serial),
             (self.log, ViewKind::Log),
@@ -195,7 +205,8 @@ fn view_parser() -> impl TypedValueParser<Value = ViewKind> {
     PossibleValuesParser::new(ViewKind::ALL.map(|view| {
         let value = PossibleValue::new(view.as_str());
         if view == ViewKind::Vnc {
-            value.alias("graphical")
+            // A PiKVM's graphical view is its KVM.
+            value.aliases(["graphical", "pikvm"])
         } else {
             value
         }
@@ -286,8 +297,11 @@ struct CompletionContext {
     config: Option<PathBuf>,
     kind: Option<Kind>,
     target: Option<String>,
-    /// The view `--view` or a shorthand (`--vnc`, `--ssh`, ...) asks for.
+    /// The view `--mode` or a shorthand (`--vnc`, `--ssh`, ...) asks for.
     view: Option<ViewKind>,
+    /// `--pikvm` (only PiKVMs) or `--vnc` (no PiKVM): both are the graphical
+    /// view, of different things.
+    pikvm: Option<bool>,
 }
 
 impl CompletionContext {
@@ -318,7 +332,7 @@ impl CompletionContext {
                 .split_once('=')
                 .map_or((word, None), |(key, value)| (key, Some(value)));
             let value = match flag {
-                "--config" | "-c" | "--type" | "-t" | "--view" | "-v" | "--option" | "-o"
+                "--config" | "-c" | "--type" | "-t" | "--mode" | "-m" | "--option" | "-o"
                 | "--port" | "--username" | "-u" | "--password" | "-p" | "--password-file"
                 | "--password-command" => inline.or_else(|| {
                     words
@@ -330,9 +344,26 @@ impl CompletionContext {
             match flag {
                 "--config" | "-c" => context.config = value.map(PathBuf::from),
                 "--type" | "-t" => context.kind = value.and_then(|v| v.parse().ok()),
-                "--view" | "-v" => context.view = value.and_then(|v| v.parse().ok()),
-                "--vnc" | "--rdp" | "--serial" | "--log" | "--logs" | "--ssh" => {
-                    context.view = flag[2..].trim_end_matches('s').parse().ok();
+                "--mode" | "-m" => {
+                    context.view = value.and_then(|v| v.parse().ok());
+                    context.pikvm = match value {
+                        Some("pikvm") => Some(true),
+                        Some("vnc") => Some(false),
+                        _ => None,
+                    };
+                }
+                "--vnc" | "--pikvm" | "--rdp" | "--serial" | "--log" | "--logs" | "--ssh" => {
+                    let name = &flag[2..];
+                    context.pikvm = match name {
+                        "pikvm" => Some(true),
+                        "vnc" => Some(false),
+                        _ => None,
+                    };
+                    context.view = if name == "pikvm" {
+                        Some(ViewKind::Vnc)
+                    } else {
+                        name.trim_end_matches('s').parse().ok()
+                    };
                 }
                 _ if !word.starts_with('-') && word != "open" => context.target = Some(word.into()),
                 _ => {}
@@ -376,6 +407,12 @@ fn complete_names(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
             // With a view asked for, only the consoles that have it.
             if let Some(view) = context.view
                 && console.view(Some(view)).is_err()
+            {
+                return None;
+            }
+            if context
+                .pikvm
+                .is_some_and(|pikvm| pikvm != (console.kind == Kind::Pikvm))
             {
                 return None;
             }
@@ -708,9 +745,14 @@ mod tests {
         assert!(
             matches!(cli.command, Some(Cmd::Open(args)) if args.requested_view() == Some(ViewKind::Vnc))
         );
-        assert!(Cli::try_parse_from(["console", "--vnc", "--view", "serial", "web-1"]).is_err());
+        assert!(Cli::try_parse_from(["console", "--vnc", "--mode", "serial", "web-1"]).is_err());
+        for flag in ["--mode", "-m"] {
+            let cli = Cli::try_parse_from(["console", flag, "ssh", "web-1"]).unwrap();
+            assert_eq!(cli.open.requested_view(), Some(ViewKind::Ssh), "{flag}");
+        }
         assert!(Cli::try_parse_from(["console", "--vnc", "--ssh", "web-1"]).is_err());
         for (flag, view) in [
+            ("--pikvm", ViewKind::Vnc),
             ("--rdp", ViewKind::Rdp),
             ("--serial", ViewKind::Serial),
             ("--log", ViewKind::Log),
