@@ -103,6 +103,8 @@ pub fn show(
             log::show(&mut screen, &console.name, endpoint, more, &keys)?
         } else if matches!(view.target, Target::OciSerial(_)) {
             oci_serial(&mut screen, console, view, &keys)?
+        } else if let Target::Ssh(target) = &view.target {
+            ssh_session(&mut screen, console, target, &keys)?
         } else if view.target.graphical() {
             viewer_loop(&mut screen, console, view, more, &keys, fullscreen)?
         } else {
@@ -327,8 +329,14 @@ fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) 
             note.replace(status.to_owned());
         },
         &|command| {
-            let (exit, status) =
-                serial::show(&mut screen.borrow_mut(), &console.name, command, more, keys)?;
+            let (exit, status) = serial::show(
+                &mut screen.borrow_mut(),
+                &console.name,
+                "OCI serial",
+                command,
+                more,
+                keys,
+            )?;
             transition.set(Some(exit));
             Ok(status)
         },
@@ -339,6 +347,69 @@ fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) 
         (_, Ok(code)) => anyhow::bail!("OCI serial console exited with status {code}"),
         (_, Err(error)) => Err(error),
     }
+}
+
+/// An SSH session in the embedded terminal. When the host's address must
+/// come from the provider, it is asked first behind a loading screen.
+fn ssh_session(
+    screen: &mut Screen,
+    console: &Console,
+    target: &console_core::ssh::SshTarget,
+    keys: &Keys,
+) -> Result<Exit> {
+    if console.read_only {
+        anyhow::bail!(
+            "{}: an SSH session cannot be opened read-only",
+            console.name
+        );
+    }
+    let more = console.views.len() > 1;
+    let command = if target.needs_lookup() {
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (send, answer) = std::sync::mpsc::channel();
+        {
+            let target = target.clone();
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                let _ = send.send(target.command(&cancel));
+            });
+        }
+        let started = Instant::now();
+        let heading = format!("Looking up the address of {}", console.name);
+        loop {
+            match answer.try_recv() {
+                Ok(command) => break command?,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    anyhow::bail!("{}: the address lookup failed", console.name)
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            screen.terminal().draw(|frame| {
+                let mut lines = loading_screen(&heading, "", started.elapsed(), "");
+                lines.truncate(4);
+                lines.push(Line::from("Ctrl+C cancels".dim()));
+                render_loading(frame, frame.area(), lines);
+            })?;
+            if event::poll(Duration::from_millis(100))?
+                && let Event::Key(key) = event::read()?
+                && key.kind == KeyEventKind::Press
+            {
+                let exit = if is_interrupt(key) || key.code == KeyCode::Esc {
+                    Some(Exit::Back)
+                } else {
+                    view_exit(keys, key, more)
+                };
+                if let Some(exit) = exit {
+                    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Ok(exit);
+                }
+            }
+        }
+    } else {
+        target.command(&std::sync::atomic::AtomicBool::new(false))?
+    };
+    let (exit, _status) = serial::show(screen, &console.name, "SSH", command, more, keys)?;
+    Ok(exit)
 }
 
 struct BracketedPaste(bool);
@@ -406,6 +477,7 @@ fn connection_label(provider: Kind, view: ViewKind) -> &'static str {
         ViewKind::Serial => "Serial",
         ViewKind::Log => "Console log",
         ViewKind::Auto => "Serial or log",
+        ViewKind::Ssh => "SSH",
     }
 }
 
@@ -1607,6 +1679,8 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     log::show(&mut screen, &console.name, endpoint, more, &keys)?
                 } else if matches!(view.target, Target::OciSerial(_)) {
                     oci_serial(&mut screen, &console, &view, &keys)?
+                } else if let Target::Ssh(target) = &view.target {
+                    ssh_session(&mut screen, &console, target, &keys)?
                 } else if view.target.graphical() {
                     viewer_loop(&mut screen, &console, &view, more, &keys, fullscreen)?
                 } else {

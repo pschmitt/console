@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add SSH sessions: the `ssh` console type, and an `ssh` view for every other console (an `ssh` section with `host`, `port`, `user`, `identity`, `jump` and `options`). OpenStack servers and OCI instances are reached at their floating or public address by default; `{fip}`, `{ip}`, `{address}` and `{name}` build other hosts. In the picker the session runs inside the TUI, and `ssh://USER@HOST:PORT` opens one ad hoc.
+- A failed embedded terminal session (OCI serial, SSH) stays on screen until a key is pressed, so its last output can be read.
+
 - Add `--os-project` (with `--os-cloud`) to list the servers of one OpenStack project in the picker, ignoring the configured consoles.
 
 - Fix discovery using up the CPU: run at most two provider clients, at the lowest priority, and stop them when the picker closes.

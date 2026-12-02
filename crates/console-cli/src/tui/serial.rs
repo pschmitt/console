@@ -1,4 +1,5 @@
-//! Render the OCI SSH pseudoterminal inside the Console screen.
+//! Render a console's pseudoterminal (the OCI serial console, an SSH
+//! session) inside the Console screen.
 
 use std::num::NonZeroU16;
 use std::process::Command;
@@ -20,6 +21,7 @@ const INPUT_LIMIT: usize = 1024 * 1024;
 pub(super) fn show(
     screen: &mut Screen,
     name: &str,
+    title: &str,
     command: Command,
     more: bool,
     keys: &Keys,
@@ -33,8 +35,13 @@ pub(super) fn show(
     let mut pending = Vec::new();
     let mut escape = None;
     let mut dirty = true;
+    // A session that failed stays on screen, so that its last words can be read.
+    let mut ended: Option<i32> = None;
     loop {
         for _ in 0..8 {
+            if ended.is_some() {
+                break;
+            }
             let count = connection.read_available(&mut output)?;
             if count == 0 {
                 break;
@@ -42,8 +49,15 @@ pub(super) fn show(
             parser.process(&output[..count]);
             dirty = true;
         }
-        if let Some(code) = connection.exit_status()? {
-            return Ok((Exit::Back, code));
+        if ended.is_none()
+            && let Some(code) = connection.exit_status()?
+        {
+            if code == 0 {
+                return Ok((Exit::Back, code));
+            }
+            ended = Some(code);
+            pending.clear();
+            dirty = true;
         }
         if escape.is_some_and(|until| Instant::now() >= until) {
             enqueue(&mut pending, b"\x1b");
@@ -57,7 +71,7 @@ pub(super) fn show(
             screen.terminal().draw(|frame| {
                 let [header, body, footer] = regions(frame.area());
                 frame.render_widget(
-                    Line::from(format!(" {name} · OCI serial")).bold().cyan(),
+                    Line::from(format!(" {name} · {title}")).bold().cyan(),
                     header,
                 );
                 draw(frame, body, parser.screen());
@@ -66,16 +80,22 @@ pub(super) fn show(
                 } else {
                     String::new()
                 };
-                frame.render_widget(
-                    Line::from(format!(
+                let footer_line = match ended {
+                    Some(code) => Line::from(format!(
+                        " exited with status {code}   any key back   {} reconnect{next}   {} quit",
+                        keys.hint(Action::Restart),
+                        keys.hint(Action::Quit),
+                    ))
+                    .yellow(),
+                    None => Line::from(format!(
                         " {} back   {} reconnect{next}   {} quit",
                         keys.hint(Action::Detach),
                         keys.hint(Action::Restart),
                         keys.hint(Action::Quit),
                     ))
                     .dim(),
-                    footer,
-                );
+                };
+                frame.render_widget(footer_line, footer);
             })?;
         }
         if !event::poll(Duration::from_millis(25))? {
@@ -88,7 +108,9 @@ pub(super) fn show(
                 let size = dimensions(body);
                 if size != (rows, cols) {
                     (rows, cols) = size;
-                    connection.resize(rows.get(), cols.get())?;
+                    if ended.is_none() {
+                        connection.resize(rows.get(), cols.get())?;
+                    }
                     parser.set_size(rows, cols);
                 }
             }
@@ -98,6 +120,9 @@ pub(super) fn show(
                 }
                 if keys.is(Action::Restart, key) {
                     return Ok((Exit::Restart, 0));
+                }
+                if let Some(code) = ended {
+                    return Ok((Exit::Back, code));
                 }
                 if key.code == KeyCode::Esc && key.modifiers.is_empty() {
                     if escape.take().is_some() {
@@ -116,6 +141,7 @@ pub(super) fn show(
                 parser.screen_mut().set_scrollback(0);
                 dirty = true;
             }
+            Event::Paste(_) if ended.is_some() => {}
             Event::Paste(text) => {
                 if escape.take().is_some() {
                     enqueue(&mut pending, b"\x1b");

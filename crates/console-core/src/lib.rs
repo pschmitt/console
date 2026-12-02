@@ -23,6 +23,7 @@ pub mod pikvm;
 pub mod progress;
 pub mod search;
 pub mod serial;
+pub mod ssh;
 pub mod terminal;
 pub mod util;
 #[cfg(feature = "viewer")]

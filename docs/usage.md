@@ -22,10 +22,11 @@ A target is one of:
   - `rdp://[USER@]HOST[:PORT]`
   - `openstack://SERVER?cloud=NAME`
   - `oci://INSTANCE?profile=NAME`
+  - `ssh://[USER@]HOST[:PORT]`
 
   Query parameters are settings of the configuration
   (`?views=["log"]&cloud=prod`). A password in the URI is refused.
-- **Anything, with `--type`**: the host (`vnc`, `rdp`), server (`openstack`),
+- **Anything, with `--type`**: the host (`vnc`, `rdp`, `ssh`), server (`openstack`),
   instance (`oci`), HTTPS origin (`pikvm`) or command (`command`).
 
 Bash, Zsh and Fish complete provider types, console names, views and settings.
@@ -39,7 +40,7 @@ A console named like a subcommand (`ls`) is opened with `console open ls`.
 | --- | --- |
 | `-c, --config FILE` | Use FILE instead of the system's and the user's configuration (also `$CONSOLE_CONFIG`) |
 | `-r, --read-only` | Never send keyboard or mouse input |
-| `-v, --view VIEW` | `vnc`, `rdp`, `serial`, `log` or `auto` (default: the console's first view) |
+| `-v, --view VIEW` | `vnc`, `rdp`, `serial`, `log`, `auto` or `ssh` (default: the console's first view) |
 | `--vnc` | Shorthand for `--view vnc` |
 | `-t, --type TYPE` | Open TARGET as an ad-hoc console of this type |
 | `--port PORT` | The VNC or RDP port |
@@ -76,6 +77,11 @@ Serial consoles, console logs and commands run in the current terminal.
 - **OCI**: an SSH session. Inside the TUI, `Ctrl+]` returns to the picker,
   `F6` switches views, and `Ctrl+R` reconnects. In a standalone SSH session,
   `~.` disconnects. OCI serial cannot be opened read-only.
+- **SSH**: runs the `ssh` client. Inside the TUI, `Ctrl+]` or `Esc` twice
+  returns to the picker, `F6` switches views, and `Ctrl+R` reconnects. A
+  session that fails stays on screen until a key is pressed, so its error
+  can be read. When the host's address has to be asked from the provider,
+  `Ctrl+C` or `Esc` cancels. SSH cannot be opened read-only.
 - **Command**: runs with `sh -c` until it exits. It cannot be opened read-only because the command controls the terminal.
 
 From the picker, `Ctrl+C` or `Esc` during OCI setup returns immediately.
@@ -154,7 +160,7 @@ as `rdp://example.com`, `oci://web-1`, or `openstack://web-1?cloud=lab`.
 Use an HTTPS origin for PiKVM. Enter connects and Esc closes the dialog.
 For unencrypted remote VNC, explicitly add `?allow_remote=true`.
 
-OCI serial and OpenStack log views stay inside the picker terminal.
+OCI serial, SSH and OpenStack log views stay inside the picker terminal.
 `console tui --read-only` opens consoles that support read-only mode.
 
 ## Discovered hosts

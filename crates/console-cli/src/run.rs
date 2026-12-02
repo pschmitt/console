@@ -128,6 +128,18 @@ pub fn external(console: &Console, view: &View) -> Result<i32> {
             console_core::terminal::run_command(command)
                 .with_context(|| format!("{}: console command", console.name))
         }
+        Target::Ssh(ssh) => {
+            if console.read_only {
+                bail!(
+                    "{}: an SSH session cannot be opened read-only",
+                    console.name
+                );
+            }
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let command = ssh.command(&cancel)?;
+            console_core::terminal::run_process(command)
+                .with_context(|| format!("{}: ssh", console.name))
+        }
         Target::Vnc(_) | Target::Rdp(_) => {
             bail!("{}: this console needs the built-in viewer", console.name)
         }

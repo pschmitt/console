@@ -63,16 +63,19 @@ pub enum Kind {
     /// Any command that runs on the terminal (`ipmitool sol activate`, `virsh
     /// console`, `picocom`).
     Command,
+    /// An SSH session.
+    Ssh,
 }
 
 impl Kind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Vnc,
         Self::Rdp,
         Self::Pikvm,
         Self::Openstack,
         Self::Oci,
         Self::Command,
+        Self::Ssh,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -83,6 +86,7 @@ impl Kind {
             Self::Openstack => "openstack",
             Self::Oci => "oci",
             Self::Command => "command",
+            Self::Ssh => "ssh",
         }
     }
 
@@ -93,21 +97,26 @@ impl Kind {
             Self::Openstack => &[ViewKind::Auto, ViewKind::Vnc],
             Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
             Self::Command => &[ViewKind::Serial],
+            Self::Ssh => &[ViewKind::Ssh],
         }
     }
 
+    /// The views a console of this type can have. Every one can have an
+    /// `ssh` view.
     pub fn views(self) -> &'static [ViewKind] {
         match self {
-            Self::Vnc | Self::Pikvm => &[ViewKind::Vnc],
-            Self::Rdp => &[ViewKind::Rdp],
+            Self::Vnc | Self::Pikvm => &[ViewKind::Vnc, ViewKind::Ssh],
+            Self::Rdp => &[ViewKind::Rdp, ViewKind::Ssh],
             Self::Openstack => &[
                 ViewKind::Auto,
                 ViewKind::Serial,
                 ViewKind::Log,
                 ViewKind::Vnc,
+                ViewKind::Ssh,
             ],
-            Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
-            Self::Command => &[ViewKind::Serial],
+            Self::Oci => &[ViewKind::Serial, ViewKind::Vnc, ViewKind::Ssh],
+            Self::Command => &[ViewKind::Serial, ViewKind::Ssh],
+            Self::Ssh => &[ViewKind::Ssh],
         }
     }
 }
@@ -123,8 +132,9 @@ impl std::str::FromStr for Kind {
             "openstack" => Self::Openstack,
             "oci" => Self::Oci,
             "command" => Self::Command,
+            "ssh" => Self::Ssh,
             _ => bail!(
-                "unknown console type \"{s}\": use vnc, rdp, pikvm, openstack, oci or command"
+                "unknown console type \"{s}\": use vnc, rdp, pikvm, openstack, oci, command or ssh"
             ),
         })
     }
@@ -144,10 +154,19 @@ pub enum ViewKind {
     Log,
     /// OpenStack's serial console, else its console log.
     Auto,
+    /// An SSH session to the host.
+    Ssh,
 }
 
 impl ViewKind {
-    pub const ALL: [Self; 5] = [Self::Vnc, Self::Rdp, Self::Serial, Self::Log, Self::Auto];
+    pub const ALL: [Self; 6] = [
+        Self::Vnc,
+        Self::Rdp,
+        Self::Serial,
+        Self::Log,
+        Self::Auto,
+        Self::Ssh,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -156,6 +175,7 @@ impl ViewKind {
             Self::Serial => "serial",
             Self::Log => "log",
             Self::Auto => "auto",
+            Self::Ssh => "ssh",
         }
     }
 
@@ -175,7 +195,8 @@ impl std::str::FromStr for ViewKind {
             "serial" => Self::Serial,
             "log" => Self::Log,
             "auto" => Self::Auto,
-            _ => bail!("unknown view \"{s}\": use vnc, rdp, serial, log or auto"),
+            "ssh" => Self::Ssh,
+            _ => bail!("unknown view \"{s}\": use vnc, rdp, serial, log, auto or ssh"),
         })
     }
 }
@@ -245,6 +266,13 @@ pub struct Entry {
 
     // Command.
     pub command: Option<String>,
+
+    /// The SSH session to the host: its `ssh` view.
+    pub ssh: Option<crate::ssh::Settings>,
+
+    /// Addresses discovery found for the host (not part of the file).
+    #[serde(skip)]
+    pub addresses: Option<crate::ssh::Addresses>,
 }
 
 /// Every setting, with the types that take it (`None`: all of them).
@@ -256,14 +284,14 @@ macro_rules! entry_fields {
             read_only: None,
             start_command: None,
             stop_command: None,
-            host: Some(&[Kind::Vnc, Kind::Rdp]),
-            port: Some(&[Kind::Vnc, Kind::Rdp]),
+            host: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh]),
+            port: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh]),
             allow_remote: Some(&[Kind::Vnc]),
             url: Some(&[Kind::Pikvm]),
             tls_fingerprint: Some(&[Kind::Pikvm, Kind::Rdp]),
             switch_output: Some(&[Kind::Pikvm]),
             switch_input: Some(&[Kind::Pikvm]),
-            username: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            username: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ssh]),
             password_file: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             password_command: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             view_only: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
@@ -280,7 +308,7 @@ macro_rules! entry_fields {
             openstack_bin: Some(&[Kind::Openstack]),
             project_id: Some(&[Kind::Openstack]),
             instance: Some(&[Kind::Oci]),
-            identity: Some(&[Kind::Oci]),
+            identity: Some(&[Kind::Oci, Kind::Ssh]),
             identity_command: Some(&[Kind::Oci]),
             rsa_bits: Some(&[Kind::Oci]),
             config_file: Some(&[Kind::Oci]),
@@ -309,6 +337,7 @@ impl Entry {
             };
         }
         entry_fields!(add);
+        names.push("ssh");
         names
     }
 
@@ -327,6 +356,14 @@ impl Entry {
             self.kind = defaults.kind;
         }
         entry_fields!(fill);
+        // A section of the defaults fills in the console's own, but gives no
+        // console an ssh view by itself.
+        if let (Some(ssh), Some(defaults)) = (&mut self.ssh, &defaults.ssh) {
+            *ssh = ssh.clone().with_defaults(defaults);
+        }
+        if self.addresses.is_none() {
+            self.addresses.clone_from(&defaults.addresses);
+        }
         self
     }
 
@@ -369,7 +406,7 @@ impl Entry {
     pub fn resolve(&self, name: &str, defaults: &Entry) -> Result<Console> {
         let kind = self
             .kind
-            .context("\"type\" is missing (vnc, rdp, pikvm, openstack, oci or command)")?;
+            .context("\"type\" is missing (vnc, rdp, pikvm, openstack, oci, command or ssh)")?;
         let foreign = self.foreign_fields(kind);
         if !foreign.is_empty() {
             bail!(
@@ -378,7 +415,12 @@ impl Entry {
                 kind.as_str()
             );
         }
-        let e = self.clone().with_defaults(&defaults.clone().only_for(kind));
+        let mut own = self.clone();
+        if kind == Kind::Ssh && own.ssh.is_none() {
+            // `[defaults.ssh]` applies to an ssh console without a section.
+            own.ssh = Some(crate::ssh::Settings::default());
+        }
+        let e = own.with_defaults(&defaults.clone().only_for(kind));
         for (field, command) in [
             ("start_command", &e.start_command),
             ("stop_command", &e.stop_command),
@@ -394,7 +436,13 @@ impl Entry {
         let views = match &e.views {
             Some(v) if v.is_empty() => bail!("views must not be empty"),
             Some(v) => v.clone(),
-            None => kind.default_views().to_vec(),
+            None => {
+                let mut views = kind.default_views().to_vec();
+                if self.ssh.is_some() && !views.contains(&ViewKind::Ssh) {
+                    views.push(ViewKind::Ssh);
+                }
+                views
+            }
         };
         if let Some(bad) = views.iter().find(|v| !kind.views().contains(v)) {
             bail!(
@@ -406,6 +454,7 @@ impl Entry {
         let mut out = Vec::new();
         for view in views {
             let target = match (kind, view) {
+                (_, ViewKind::Ssh) => Target::Ssh(Box::new(e.ssh_target(kind, name)?)),
                 (Kind::Rdp, _) => Target::Rdp(e.vnc_endpoint(kind, name, read_only)?),
                 (Kind::Vnc | Kind::Pikvm, _) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
                 (_, ViewKind::Vnc) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
@@ -425,6 +474,7 @@ impl Entry {
                     }
                     Target::Command(command)
                 }
+                (Kind::Ssh, _) => unreachable!("an ssh console has only the ssh view"),
             };
             out.push(View { kind: view, target });
         }
@@ -474,6 +524,47 @@ impl Entry {
             keep: self.keep.unwrap_or(false),
             keep_others: self.close_others == Some(false),
         })
+    }
+
+    /// The SSH destination of a console of KIND. A console of type `ssh` may
+    /// set `host`, `port`, `username` and `identity` outside its `ssh`
+    /// section; a provider host is reached at its address by default.
+    fn ssh_target(&self, kind: Kind, name: &str) -> Result<crate::ssh::SshTarget> {
+        use crate::ssh::{PROVIDER_HOST, Provider, SshTarget};
+        let mut settings = self.ssh.clone().unwrap_or_default();
+        let (host, provider) = match kind {
+            Kind::Ssh => {
+                settings.port = settings.port.or(self.port);
+                settings.user = settings.user.or_else(|| self.username.clone());
+                settings.identity = settings.identity.or_else(|| self.identity.clone());
+                (self.host.clone(), None)
+            }
+            Kind::Openstack => (
+                Some(PROVIDER_HOST.to_string()),
+                Some(Provider::OpenStack(self.openstack(name)?)),
+            ),
+            Kind::Oci => (
+                Some(PROVIDER_HOST.to_string()),
+                Some(Provider::Oci(self.oci(name)?.options().oci)),
+            ),
+            Kind::Vnc | Kind::Rdp => (self.host.clone(), None),
+            Kind::Pikvm => (
+                self.url
+                    .as_deref()
+                    .and_then(|u| url::Url::parse(u).ok())
+                    .and_then(|u| u.host_str().map(str::to_string)),
+                None,
+            ),
+            Kind::Command => (None, None),
+        };
+        SshTarget::new(
+            name,
+            &settings,
+            host,
+            self.addresses.clone().unwrap_or_default(),
+            provider,
+        )
+        .context("ssh")
     }
 
     fn rdp_endpoint(&self) -> Result<RdpEndpoint> {
@@ -558,6 +649,7 @@ impl Entry {
                 VncSource::Rdp(self.rdp_endpoint()?)
             }
             Kind::Command => bail!("a command console has no graphical view"),
+            Kind::Ssh => bail!("an ssh console has no graphical view"),
         };
         Ok(VncEndpoint {
             source,
@@ -693,6 +785,8 @@ pub enum Target {
     OciSerial(crate::oci::Options),
     /// A command that runs on the terminal (`sh -c`).
     Command(String),
+    /// An SSH session.
+    Ssh(Box<crate::ssh::SshTarget>),
 }
 
 impl Target {
@@ -1064,7 +1158,7 @@ cloud = "test"
         for name in c.names() {
             c.console(name).unwrap_or_else(|e| panic!("{name}: {e:#}"));
         }
-        assert_eq!(c.names().count(), 6);
+        assert_eq!(c.names().count(), 7);
     }
 
     #[test]
@@ -1103,6 +1197,95 @@ switch_input = "server0_led"
             )
             .is_err()
         );
+    }
+
+    fn ssh(c: &Console) -> &crate::ssh::SshTarget {
+        match &c.view(Some(ViewKind::Ssh)).unwrap().target {
+            Target::Ssh(t) => t,
+            other => panic!("not an ssh view: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ssh_consoles_and_ssh_views() {
+        let c = config(
+            r#"
+[defaults.ssh]
+user = "ops"
+
+[consoles.shell]
+type = "ssh"
+host = "shell.example.com"
+port = 2222
+
+[consoles.web-1]
+type = "openstack"
+cloud = "prod"
+
+[consoles.web-1.ssh]
+jump = "bastion.example.com"
+
+[consoles.kvm]
+type = "pikvm"
+url = "https://kvm.example.com"
+password_command = "false"
+ssh = { host = "{name}.lan", user = "root" }
+
+[consoles.db]
+type = "oci"
+"#,
+        );
+        let shell = c.console("shell").unwrap();
+        assert_eq!(shell.views.len(), 1);
+        let t = ssh(&shell);
+        assert_eq!((t.host.as_str(), t.port), ("shell.example.com", Some(2222)));
+        // A default section fills in the console's own.
+        assert_eq!(t.user.as_deref(), Some("ops"));
+
+        let web = c.console("web-1").unwrap();
+        assert_eq!(
+            web.views.iter().map(|v| v.kind).collect::<Vec<_>>(),
+            [ViewKind::Auto, ViewKind::Vnc, ViewKind::Ssh]
+        );
+        let t = ssh(&web);
+        assert_eq!(t.host, crate::ssh::PROVIDER_HOST);
+        assert!(t.needs_lookup());
+        assert_eq!(t.user.as_deref(), Some("ops"));
+        assert_eq!(t.jump.as_deref(), Some("bastion.example.com"));
+
+        let kvm = c.console("kvm").unwrap();
+        let t = ssh(&kvm);
+        assert_eq!(
+            t.host(&crate::ssh::Addresses::default()).unwrap(),
+            "kvm.lan"
+        );
+        assert_eq!(t.user.as_deref(), Some("root"));
+
+        // Defaults alone add no ssh view.
+        assert!(c.console("db").unwrap().view(Some(ViewKind::Ssh)).is_err());
+        // Asking for one gives the instance's address.
+        let db = resolve(
+            "[consoles.db]\ntype = \"oci\"\nviews = [\"serial\", \"ssh\"]\n",
+            "db",
+        )
+        .unwrap();
+        assert!(ssh(&db).needs_lookup());
+
+        for bad in [
+            "[consoles.s]\ntype = \"ssh\"\n",
+            "[consoles.s]\ntype = \"ssh\"\nhost = \"{fip}\"\n",
+            "[consoles.s]\ntype = \"ssh\"\nhost = \"h\"\ncloud = \"x\"\n",
+            "[consoles.s]\ntype = \"ssh\"\nhost = \"h\"\nviews = [\"vnc\"]\n",
+            "[consoles.s]\ntype = \"command\"\ncommand = \"x\"\nviews = [\"ssh\"]\n",
+            "[consoles.s]\ntype = \"vnc\"\nssh = { hots = \"x\" }\n",
+        ] {
+            assert!(
+                Config::parse(bad, Path::new("c.toml"))
+                    .and_then(|c| c.console("s"))
+                    .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

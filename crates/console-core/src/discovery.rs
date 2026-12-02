@@ -551,9 +551,15 @@ pub fn apply(config: &Config, cache: &Cache) -> (Config, BTreeMap<String, Info>)
                     .collect(),
             };
             let mut written = false;
+            let addresses = crate::ssh::Addresses::from_details(&host.details);
             for (name, entry) in &config.consoles {
                 if same_host(name, entry, source, host, &config.defaults) {
                     info.insert(name.clone(), known.clone());
+                    if let Some(entry) = out.consoles.get_mut(name)
+                        && entry.addresses.is_none()
+                    {
+                        entry.addresses = Some(addresses.clone());
+                    }
                     written = true;
                 }
             }
@@ -608,6 +614,7 @@ pub fn apply(config: &Config, cache: &Cache) -> (Config, BTreeMap<String, Info>)
                 }
             }
         }
+        entry.addresses = Some(crate::ssh::Addresses::from_details(&host.details));
         info.insert(name.clone(), known);
         out.consoles.insert(name, entry);
     }
@@ -760,6 +767,33 @@ cloud = "staging"
         assert_eq!(found.views.as_ref().unwrap().len(), 1);
         out.console("db-1@a").unwrap();
         assert!(cache.stale(&config).is_empty());
+    }
+
+    #[test]
+    fn discovered_addresses_reach_the_ssh_view() {
+        let config = config(
+            r#"
+[discover.prod]
+type = "openstack"
+cloud = "prod"
+views = ["log", "ssh"]
+"#,
+        );
+        let mut cache = cache(&config, &[("prod", &[("web-1", "id-1")])]);
+        for source in cache.sources.values_mut() {
+            source.hosts[0].details = vec![
+                ("FIP".into(), "192.0.2.7".into()),
+                ("IP".into(), "10.0.0.5 (private)".into()),
+            ];
+        }
+        let (found, _) = apply(&config, &cache);
+        let console = found.console("web-1").unwrap();
+        let crate::config::Target::Ssh(t) = &console.views[1].target else {
+            panic!("expected an ssh view");
+        };
+        assert!(!t.needs_lookup());
+        let cmd = t.command(&AtomicBool::new(false)).unwrap();
+        assert_eq!(cmd.get_args().last().unwrap(), "192.0.2.7");
     }
 
     #[test]

@@ -550,6 +550,47 @@ struct Target {
     compartment: Option<String>,
 }
 
+/// The public and private addresses of the instance OPTS names, for an SSH
+/// session. Read-only; ends early once CANCEL is set.
+pub(crate) fn addresses(
+    opts: &Options,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<crate::ssh::Addresses> {
+    let check = || {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            bail!("cancelled");
+        }
+        Ok(())
+    };
+    let mut cli = OciCli::new(opts);
+    cli.poll = &check;
+    let target = cli.resolve_instance(opts)?;
+    let args = [
+        "compute".to_string(),
+        "instance".to_string(),
+        "list-vnics".to_string(),
+        format!("--instance-id={}", target.id),
+    ];
+    let listed = cli.json("listing addresses", cli.command(&args), LIST_TIMEOUT)?;
+    let vnics = listed
+        .get("data")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let list = |key: &str| {
+        vnics
+            .iter()
+            .filter_map(|v| v.get(key).and_then(Value::as_str))
+            .filter(|a| crate::endpoint::valid_host(a))
+            .map(str::to_string)
+            .collect()
+    };
+    Ok(crate::ssh::Addresses {
+        public: list("public-ip"),
+        private: list("private-ip"),
+    })
+}
+
 /// `$XDG_CONFIG_HOME/oci`, else `~/.config/oci`.
 fn default_config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")

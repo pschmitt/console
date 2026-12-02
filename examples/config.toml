@@ -11,6 +11,10 @@ type = "openstack"
 cloud = "prod"
 description = "web frontend"
 
+# ... and an SSH session to its floating IP, after the other views.
+[consoles.web-1.ssh]
+user = "ubuntu"
+
 # The graphical console of an OCI instance first, the serial console second.
 [consoles.db-1]
 type = "oci"
@@ -42,3 +46,9 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 type = "pikvm"
 url = "https://kvm.example.com"
 password_command = "rbw get example-kvm"
+
+# A plain SSH session.
+[consoles.shell]
+type = "ssh"
+host = "shell.example.com"
+username = "admin"

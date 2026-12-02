@@ -85,7 +85,7 @@ fn entry_for(kind: Kind, target: &str) -> Result<Entry> {
     };
     match kind {
         Kind::Pikvm => e.url = Some(target.to_string()),
-        Kind::Vnc | Kind::Rdp => e.host = Some(target.to_string()),
+        Kind::Vnc | Kind::Rdp | Kind::Ssh => e.host = Some(target.to_string()),
         Kind::Openstack => e.server = Some(target.to_string()),
         Kind::Oci => e.instance = Some(target.to_string()),
         Kind::Command => e.command = Some(target.to_string()),
@@ -125,8 +125,8 @@ fn from_uri(uri: &str, overrides: &mut Entry) -> Result<(String, Entry)> {
         entry.username = Some(url.username().to_string());
     }
     if let Some(port) = url.port() {
-        if !matches!(kind, Kind::Vnc | Kind::Rdp) {
-            bail!("only vnc:// and rdp:// URIs take a port");
+        if !matches!(kind, Kind::Vnc | Kind::Rdp | Kind::Ssh) {
+            bail!("only vnc://, rdp:// and ssh:// URIs take a port");
         }
         entry.port = Some(u32::from(port));
     }

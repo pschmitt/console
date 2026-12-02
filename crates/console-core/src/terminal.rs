@@ -96,6 +96,16 @@ pub fn run_command(command: &str) -> Result<i32> {
     }
 }
 
+/// Run COMMAND on this terminal until it ends, like [`run_command`].
+pub fn run_process(command: Command) -> Result<i32> {
+    let _lock = RUN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _signals = SignalGuard::install();
+    match run(command) {
+        Err(error) if error.is::<Interrupted>() => Ok(128 + error.downcast::<Interrupted>()?.0),
+        result => result,
+    }
+}
+
 /// Run a subprocess on our terminal until it ends. A signal for us is passed on to it
 /// (SIGTERM, then SIGKILL after a grace period).
 pub(crate) fn run(mut cmd: Command) -> Result<i32> {

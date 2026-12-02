@@ -40,7 +40,7 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 
 - `[consoles.NAME]` is one console. A name is letters, digits and
   `. _ - @ +`, and does not start with `-`.
-- `type` is required: `vnc`, `rdp`, `pikvm`, `openstack`, `oci` or `command`. See
+- `type` is required: `vnc`, `rdp`, `pikvm`, `openstack`, `oci`, `command` or `ssh`. See
   [providers.md](providers.md).
 - `[defaults]` takes every setting except `type`. A default applies to each
   console that does not set it and whose type takes it (`cloud` above does
@@ -59,6 +59,7 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 | `read_only` | Never send keyboard or mouse input | `false` |
 | `start_command` | Run before opening a console session | |
 | `stop_command` | Run after the session ends or startup fails | |
+| `ssh` | An SSH session to the host, as its `ssh` view (see [SSH](#ssh)) | |
 
 The views of each type:
 
@@ -69,8 +70,11 @@ The views of each type:
 | `openstack` | `auto`, `serial`, `log`, `vnc` | `["auto", "vnc"]` |
 | `oci` | `serial`, `vnc` | `["serial", "vnc"]` |
 | `command` | `serial` | `["serial"]` |
+| `ssh` | `ssh` | `["ssh"]` |
 
 `auto` is the serial console, or the console log when the server has none.
+Every type can also have an `ssh` view: a console with an `ssh` section gets
+it after its default views. A console that sets `views` lists it itself.
 
 ### Lifecycle commands
 
@@ -223,6 +227,71 @@ select an item when several have the same name.
 | Setting | | |
 | --- | --- | --- |
 | `command` | Run with `sh -c` on the terminal | required |
+
+### SSH
+
+A console of type `ssh` is an SSH session. Every other console can have one
+too, as its `ssh` view, configured in its `ssh` section:
+
+```toml
+[consoles.shell]
+type = "ssh"
+host = "shell.example.com"
+username = "admin"
+
+# An OpenStack server: the serial console log, the graphical console, and
+# an SSH session to its floating IP.
+[consoles.web-1]
+type = "openstack"
+cloud = "prod"
+views = ["log", "vnc", "ssh"]
+
+[consoles.web-1.ssh]
+user = "ubuntu"
+
+# A PiKVM's host, reached by its name in ~/.ssh/config.
+[consoles.rack-1]
+type = "pikvm"
+url = "https://kvm.example.com"
+password_command = "rbw get kvm"
+ssh = { host = "{name}" }
+```
+
+| Setting (in `ssh`) | | Default |
+| --- | --- | --- |
+| `host` | Host name, address or template (below) | see below |
+| `port` | Port | `ssh`'s own |
+| `user` | Login name (`ssh -l`) | `ssh`'s own |
+| `identity` | Private key (`ssh -i`), absolute or `~/` | |
+| `jump` | Jump hosts (`ssh -J`), `[user@]host[:port]` separated by commas | |
+| `options` | More `ssh -o` options, each `Key=Value` | `[]` |
+
+A console of type `ssh` may also set `host`, `port`, `username` and
+`identity` outside the section.
+
+The host may use placeholders, filled when the session opens:
+
+| Placeholder | |
+| --- | --- |
+| `{fip}` | The first floating (OpenStack) or public (OCI) address |
+| `{ip}` | The first fixed or private address (IPv4 first) |
+| `{address}` | A floating or public address, else a fixed or private one |
+| `{name}` | The console's name |
+
+Without `host`, an OpenStack server or OCI instance is reached at
+`{address}`; a `vnc` or `rdp` console at its `host`, and a PiKVM at the host
+of its `url`. A `command` console needs `host`.
+
+The addresses come from [discovery](#discovery) when it lists the host,
+else the provider's client is asked (`openstack server show`, `oci compute
+instance list-vnics`) when the session opens. The session runs the `ssh`
+client, so `~/.ssh/config`, the agent and `known_hosts` apply. In the picker
+it runs inside the TUI; it cannot be opened read-only.
+
+`[defaults.ssh]` fills in the settings the `ssh` section of a console leaves
+out (for example a common `user`). It does not give a console an `ssh` view
+by itself. In a `[discover.NAME]` section, `ssh` and `views` apply to every
+host found.
 
 
 ## Discovery

@@ -102,3 +102,16 @@ Any command that gives a console on a terminal: `ipmitool sol activate`,
 It runs with `sh -c` and inherits the terminal.
 
 Needs: whatever the command needs.
+
+## `ssh`
+
+An SSH session through the `ssh` client, which reads `~/.ssh/config`, uses
+the agent and checks `known_hosts` as usual. Every other console type can
+have one as its `ssh` view; for an OpenStack server or OCI instance the
+host defaults to its floating or public address. Discovery provides the
+addresses; for a host it did not list, `openstack server show` and
+`openstack floating ip list`, or `oci compute instance list-vnics`, are run
+read-only when the session opens.
+
+Needs: `ssh`, and the provider's client when an address has to be looked
+up.

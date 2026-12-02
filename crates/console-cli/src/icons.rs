@@ -16,6 +16,7 @@ pub fn glyph(kind: Kind) -> &'static str {
         Kind::Openstack => "\u{e856}", // nf-dev-openstack
         Kind::Oci => "\u{f0163}",      // nf-md-cloud_outline
         Kind::Command => "\u{ea85}",   // nf-cod-terminal
+        Kind::Ssh => "\u{f08c0}",      // nf-md-ssh
     }
 }
 
@@ -35,5 +36,6 @@ pub fn palette(kind: Kind) -> (Color, &'static str) {
         Kind::Rdp => (Color::Rgb(0, 120, 212), "38;2;0;120;212"),
         Kind::Vnc => (Color::Cyan, "36"),
         Kind::Command => (Color::LightGreen, "92"),
+        Kind::Ssh => (Color::LightYellow, "93"),
     }
 }
