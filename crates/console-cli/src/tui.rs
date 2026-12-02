@@ -352,29 +352,21 @@ fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) 
     }
 }
 
-/// Run a lifecycle command of NAME behind the loading screen. Ctrl+C or Esc
+/// Run the start command of NAME behind the loading screen. Ctrl+C or Esc
 /// stops it (its whole process group) and goes back to the picker.
 fn run_hook(screen: &mut Screen, name: &str, field: &str, command: &str) -> Result<()> {
     let mut child = crate::run::spawn_hook(field, command)?;
     let started = Instant::now();
-    let (heading, note) = if field == "start_command" {
-        (format!("Preparing {name}"), "running the start command")
-    } else {
-        (format!("Cleaning up {name}"), "running the stop command")
-    };
+    let heading = format!("Preparing {name}");
     loop {
         if let Some(status) = child.try_wait()? {
             return crate::run::hook_result(field, status);
         }
         screen.terminal().draw(|frame| {
-            let mut lines = loading_screen(&heading, note, started.elapsed(), "");
+            let mut lines =
+                loading_screen(&heading, "running the start command", started.elapsed(), "");
             lines.truncate(4);
-            let cancel = if field == "start_command" {
-                "Ctrl+C or Esc cancels"
-            } else {
-                "Ctrl+C or Esc skips"
-            };
-            lines.push(Line::from(cancel.dim()));
+            lines.push(Line::from("Ctrl+C or Esc cancels".dim()));
             render_loading(frame, frame.area(), lines);
         })?;
         if event::poll(Duration::from_millis(100))?
@@ -393,6 +385,12 @@ fn run_hook(screen: &mut Screen, name: &str, field: &str, command: &str) -> Resu
             anyhow::bail!("{field} cancelled");
         }
     }
+}
+
+/// A stop command that runs on after its session, while the picker is back.
+struct Cleanup {
+    name: String,
+    child: std::process::Child,
 }
 
 /// Waiting for a child with a deadline.
@@ -595,6 +593,8 @@ struct Picker {
     /// The drawn list's selection and scroll position.
     list_state: ListState,
     status: String,
+    /// Consoles whose stop command is still running.
+    background: Vec<String>,
     help: bool,
     help_scroll: u16,
     read_only: bool,
@@ -650,6 +650,7 @@ impl Picker {
             display: Vec::new(),
             list_state: ListState::default(),
             status,
+            background: Vec::new(),
             help: false,
             help_scroll: 0,
             read_only,
@@ -1065,7 +1066,9 @@ impl Picker {
         };
         let [list_area, status, filter_box] = Layout::vertical([
             Constraint::Min(0),
-            Constraint::Length(u16::from(!self.status.is_empty() && host_inner.height >= 3)),
+            Constraint::Length(u16::from(
+                (!self.status.is_empty() || !self.background.is_empty()) && host_inner.height >= 3,
+            )),
             Constraint::Length(if host_inner.height >= 4 { 2 } else { 1 }),
         ])
         .areas(host_inner);
@@ -1191,9 +1194,22 @@ impl Picker {
         if let Some(area) = details {
             self.draw_details(f, area, selected);
         }
-        let mut status_line = vec![Span::raw(self.status.as_str()).fg(PICKER_GOLD)];
-        if self.status.is_empty() {
-            status_line.clear();
+        let mut status_line = Vec::new();
+        if !self.background.is_empty() {
+            const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+            let tick = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() / 100) as usize;
+            status_line.push(Span::raw(SPINNER[tick % SPINNER.len()]).fg(PICKER_FOCUS));
+            status_line.push(
+                Span::raw(format!(" cleaning up {}", self.background.join(", "))).fg(PICKER_MUTED),
+            );
+            if !self.status.is_empty() {
+                status_line.push(Span::raw(" · ").fg(PICKER_MUTED));
+            }
+        }
+        if !self.status.is_empty() {
+            status_line.push(Span::raw(self.status.as_str()).fg(PICKER_GOLD));
         }
         f.render_widget(Line::from(status_line), status);
         let tail = self
@@ -1783,7 +1799,29 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
         picker.status = hosts.progress().into();
     }
     let mut screen = Screen::enter();
+    // Stop commands still running, in the background.
+    let cleanups: RefCell<Vec<Cleanup>> = RefCell::new(Vec::new());
     'picker: loop {
+        cleanups
+            .borrow_mut()
+            .retain_mut(|cleanup| match cleanup.child.try_wait() {
+                Ok(None) => true,
+                Ok(Some(status)) => {
+                    if let Err(error) = crate::run::hook_result("stop_command", status) {
+                        picker.status = format!("{}: {error:#}", cleanup.name);
+                    }
+                    false
+                }
+                Err(error) => {
+                    picker.status = format!("{}: stop_command: {error}", cleanup.name);
+                    false
+                }
+            });
+        picker.background = cleanups
+            .borrow()
+            .iter()
+            .map(|cleanup| cleanup.name.clone())
+            .collect();
         if let Some(problems) = hosts.poll() {
             let (found, info) = hosts.list();
             config = found;
@@ -1795,7 +1833,9 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
             };
         }
         screen.terminal().draw(|f| picker.draw(f, &keys))?;
-        if hosts.busy() && !event::poll(Duration::from_millis(200))? {
+        if (hosts.busy() || !picker.background.is_empty())
+            && !event::poll(Duration::from_millis(200))?
+        {
             continue;
         }
         let mut temporary = None;
@@ -1975,7 +2015,17 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
         let result = crate::run::session_with(
             &console,
             &mut screen,
-            |screen, field, command| run_hook(screen, &console.name, field, command),
+            |screen, field, command| {
+                if field == "stop_command" {
+                    // The picker comes back at once; the status line shows it.
+                    cleanups.borrow_mut().push(Cleanup {
+                        name: console.name.clone(),
+                        child: crate::run::spawn_hook(field, command)?,
+                    });
+                    return Ok(());
+                }
+                run_hook(screen, &console.name, field, command)
+            },
             |screen| {
                 let mut view = console.views[index].clone();
                 loop {

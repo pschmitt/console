@@ -82,8 +82,11 @@ The commands run locally with `sh -c` and no terminal input or output.
 The start command must finish successfully before the view opens. If it
 fails, the stop command still runs so it can undo partial setup. Switching
 views with F6 keeps the same session. The stop command also runs when a
-session returns an error. Terminating the console process can prevent
-cleanup. Keep credentials in files or credential helpers.
+session returns an error. In the picker, the start command runs behind a
+loading screen (Ctrl+C or Esc stops it), and the stop command runs in the
+background while the picker is back: its status line says so, and reports
+a stop command that fails. A stop command still running when Console exits
+goes on. Terminating the console process can prevent cleanup. Keep credentials in files or credential helpers.
 
 This SSH forward uses a dedicated control socket in an existing private
 `~/.ssh` directory. Open this entry once at a time because sessions share

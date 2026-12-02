@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Add `--rdp`, `--serial`, `--log` (`--logs`) and `--ssh`, like `--vnc`; with one of them (or `--view`), name completion offers only the consoles that have that view.
-- Start and stop commands run behind the loading screen in the picker instead of freezing it; Ctrl+C or Esc cancels them. Ctrl+C while a graphical console connects goes back to the picker instead of quitting Console.
+- In the picker, start commands run behind the loading screen instead of freezing it (Ctrl+C or Esc cancels them), and stop commands run in the background while the picker is back, with a "cleaning up" note in its status line. Ctrl+C while a graphical console connects goes back to the picker instead of quitting Console.
 
 - Restyle the TUI: framed, rounded panes; hosts grouped by type and discovery section with counts and state dots; a Details pane with the host's state, section rules and a ▶ on the chosen connection; key hints on the bottom row; and matching header and key bars on the serial, SSH and log panes and in the global search.
 
