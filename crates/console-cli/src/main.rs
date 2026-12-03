@@ -166,7 +166,11 @@ struct LsArgs {
 struct ProjectArgs {
     /// Picker only: list the servers of this OpenStack project (name or ID),
     /// and none of the configured consoles
-    #[arg(long, value_name = "PROJECT")]
+    #[arg(
+        long,
+        value_name = "PROJECT",
+        add = ArgValueCompleter::new(complete_projects)
+    )]
     os_project: Option<String>,
     /// The cloud of clouds.yaml for --os-project (default: $OS_CLOUD, else the
     /// configured one)
@@ -313,6 +317,8 @@ struct CompletionContext {
     /// `--pikvm` (only PiKVMs) or `--vnc` (no PiKVM): both are the graphical
     /// view, of different things.
     pikvm: Option<bool>,
+    /// The cloud `--os-cloud` names.
+    os_cloud: Option<String>,
 }
 
 impl CompletionContext {
@@ -345,7 +351,7 @@ impl CompletionContext {
             let value = match flag {
                 "--config" | "-c" | "--type" | "-t" | "--mode" | "-m" | "--option" | "-o"
                 | "--port" | "--username" | "-u" | "--password" | "-p" | "--password-file"
-                | "--password-command" => inline.or_else(|| {
+                | "--password-command" | "--os-project" | "--os-cloud" => inline.or_else(|| {
                     words
                         .next()
                         .and_then(|(i, v)| (Some(i) != cursor).then(|| v.to_str()).flatten())
@@ -354,6 +360,8 @@ impl CompletionContext {
             };
             match flag {
                 "--config" | "-c" => context.config = value.map(PathBuf::from),
+                "--os-cloud" => context.os_cloud = value.map(str::to_string),
+                "--os-project" => {}
                 "--type" | "-t" => context.kind = value.and_then(|v| v.parse().ok()),
                 "--mode" | "-m" => {
                     context.view = value.and_then(|v| v.parse().ok());
@@ -470,6 +478,28 @@ fn complete_clouds(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
         .into_iter()
         .filter(|cloud| cloud.starts_with(prefix))
         .map(CompletionCandidate::new)
+        .collect()
+}
+
+/// The projects the last global search found, of the `--os-cloud` (else
+/// `$OS_CLOUD`) cloud when one is given.
+fn complete_projects(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = prefix.to_str() else {
+        return Vec::new();
+    };
+    let cloud = CompletionContext::read()
+        .os_cloud
+        .or_else(|| std::env::var("OS_CLOUD").ok().filter(|c| !c.is_empty()));
+    let Some(path) = console_core::search::Results::path() else {
+        return Vec::new();
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    console_core::search::Results::load(&path)
+        .projects
+        .into_iter()
+        .filter(|p| cloud.as_ref().is_none_or(|cloud| &p.cloud == cloud))
+        .filter(|p| p.name.starts_with(prefix) && seen.insert(p.name.clone()))
+        .map(|p| CompletionCandidate::new(p.name).help(Some(p.cloud.into())))
         .collect()
 }
 

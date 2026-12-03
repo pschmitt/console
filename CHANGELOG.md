@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `--os-project` completes the projects the last global search found, of the `--os-cloud` (or `$OS_CLOUD`) cloud.
 - `--os-cloud` and `-o cloud=` complete the clouds of `clouds.yaml` (the configured `clouds_file`, `$OS_CLIENT_CONFIG_FILE` and the standard locations).
 
 - Closing or killing the tmux pane Console runs in no longer leaves its picture on the terminal.

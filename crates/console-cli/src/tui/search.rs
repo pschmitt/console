@@ -142,6 +142,9 @@ impl View<'_> {
         self.total = progress.total;
         self.problems.extend(progress.problem);
         seen.extend(progress.found.iter().map(|f| f.host.id.clone()));
+        if !progress.projects.is_empty() {
+            self.results.add_projects(progress.projects);
+        }
         if !progress.found.is_empty() {
             self.results.add(progress.found);
             self.update();
@@ -536,6 +539,7 @@ mod tests {
                 found("db", "id-db"),
             ],
             problem: None,
+            projects: Vec::new(),
         };
         view.record(progress, &mut BTreeSet::new());
         assert_eq!(view.shown.len(), 2);

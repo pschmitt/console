@@ -130,6 +130,11 @@ OpenStack `[discover]` section (views, ...) still apply. The list is cached
 and refreshed like [discovered hosts](#discovered-hosts). The login must be
 able to reach the project.
 
+Shell completion offers the clouds of `clouds.yaml` for `--os-cloud`, and for
+`--os-project` the projects the last [global search](#global-search) found
+(of the `--os-cloud` cloud, else of `$OS_CLOUD`). Open the global search once
+to fill that list; it is refreshed whenever the search runs again.
+
 | Key | |
 | --- | --- |
 | `↑` `↓`, `j` `k`, `g` `G` | Move |

@@ -5,7 +5,13 @@ fn complete(words: &[&str], index: usize) -> Vec<String> {
 }
 
 fn complete_in(shell: &str, words: &[&str], index: usize) -> Vec<String> {
+    complete_with(shell, &[], words, index)
+}
+
+fn complete_with(shell: &str, env: &[(&str, &str)], words: &[&str], index: usize) -> Vec<String> {
     let output = Command::new(env!("CARGO_BIN_EXE_console"))
+        .env_remove("OS_CLOUD")
+        .envs(env.iter().copied())
         .env("CONSOLE_COMPLETE", shell)
         .env("CONSOLE_ICONS", "1")
         .env_remove("NO_NERD_FONTS")
@@ -127,4 +133,40 @@ fn os_cloud_completes_the_clouds_of_clouds_yaml() {
         complete(&["--config", config, "-o", "cloud=example-s"], 4),
         ["cloud=example-staging"]
     );
+}
+
+#[test]
+fn os_project_completes_the_projects_of_the_last_search() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("console")).unwrap();
+    std::fs::write(
+        dir.path().join("console/search.json"),
+        r#"{"projects":[
+            {"cloud":"prod","id":"p1","name":"infra"},
+            {"cloud":"prod","id":"p2","name":"lab"},
+            {"cloud":"dev","id":"p3","name":"lab"},
+            {"cloud":"dev","id":"p4","name":"intern"}]}"#,
+    )
+    .unwrap();
+    let cache = dir.path().to_str().unwrap();
+    let names = |cloud: Option<&str>, words: &[&str]| {
+        let mut env = vec![("XDG_CACHE_HOME", cache)];
+        env.extend(cloud.map(|cloud| ("OS_CLOUD", cloud)));
+        complete_with("bash", &env, words, words.len())
+            .into_iter()
+            .map(|line| line.split('\t').next().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    // Every cloud's, each name once.
+    assert_eq!(
+        names(None, &["tui", "--os-project", "in"]),
+        ["infra", "intern"]
+    );
+    assert_eq!(names(None, &["--os-project", ""]).len(), 3);
+    // Of the --os-cloud cloud, else of $OS_CLOUD.
+    assert_eq!(
+        names(None, &["--os-cloud", "dev", "--os-project", ""]),
+        ["lab", "intern"]
+    );
+    assert_eq!(names(Some("prod"), &["--os-project", ""]), ["infra", "lab"]);
 }

@@ -100,6 +100,15 @@ impl Found {
     }
 }
 
+/// An OpenStack project a cloud's login can see.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    /// The cloud of `clouds.yaml`.
+    pub cloud: String,
+    pub id: String,
+    pub name: String,
+}
+
 /// The answers of earlier searches.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Results {
@@ -108,6 +117,9 @@ pub struct Results {
     pub completed_at: u64,
     #[serde(default)]
     pub found: Vec<Found>,
+    /// The projects of each cloud, for completing `--os-project`.
+    #[serde(default)]
+    pub projects: Vec<Project>,
 }
 
 impl Results {
@@ -135,6 +147,13 @@ impl Results {
                 None => self.found.push(new),
             }
         }
+    }
+
+    /// Replace what is known about the projects of the clouds in PROJECTS.
+    pub fn add_projects(&mut self, projects: Vec<Project>) {
+        let clouds: BTreeSet<&str> = projects.iter().map(|p| p.cloud.as_str()).collect();
+        self.projects.retain(|p| !clouds.contains(p.cloud.as_str()));
+        self.projects.extend(projects);
     }
 
     /// Take over the outcome of a search that went through: SEEN are the IDs
@@ -346,6 +365,8 @@ pub struct Progress {
     pub total: usize,
     /// What the last request found.
     pub found: Vec<Found>,
+    /// Every project of the cloud the last request listed.
+    pub projects: Vec<Project>,
     /// Why it failed.
     pub problem: Option<String>,
 }
@@ -399,18 +420,29 @@ fn search(
         }
         // A login tied to one project cannot list projects: it has its own.
         let listed = crate::openstack::discover::projects(&entry, cancel);
+        let mut cloud_projects = Vec::new();
         let new: Vec<Option<(String, String)>> = match listed {
-            Ok(list) => list
-                .into_iter()
-                .filter(|(id, _)| projects.insert(id.clone()))
-                .map(Some)
-                .collect(),
+            Ok(list) => {
+                cloud_projects = list
+                    .iter()
+                    .map(|(id, name)| Project {
+                        cloud: account.name.clone(),
+                        id: id.clone(),
+                        name: name.clone(),
+                    })
+                    .collect();
+                list.into_iter()
+                    .filter(|(id, _)| projects.insert(id.clone()))
+                    .map(Some)
+                    .collect()
+            }
             Err(_) => vec![None],
         };
         total += new.len();
         report(Progress {
             done,
             total,
+            projects: cloud_projects,
             ..Progress::default()
         });
         for batch in new.chunks(BATCH) {
@@ -550,6 +582,7 @@ esac
             &|progress| {
                 let mut r = results.lock().unwrap();
                 r.0.add(progress.found);
+                r.0.add_projects(progress.projects);
                 r.1 = progress.done;
                 r.2 = progress.total;
                 r.3 += usize::from(progress.problem.is_some());
@@ -565,6 +598,16 @@ esac
             .map(|f| f.host.name.as_str())
             .collect();
         assert_eq!(new, ["db", "own"]);
+        // Each cloud keeps its own projects, even those another cloud listed.
+        let projects: Vec<(&str, &str)> = results
+            .projects
+            .iter()
+            .map(|p| (p.cloud.as_str(), p.name.as_str()))
+            .collect();
+        assert_eq!(
+            projects,
+            [("a", "infra"), ("a", "lab"), ("b", "infra"), ("b", "lab")]
+        );
         let db = results.found.iter().find(|f| f.host.name == "db").unwrap();
         let console = db.console(&config).unwrap();
         assert_eq!(console.name, "db");
