@@ -92,3 +92,39 @@ fn a_view_flag_limits_the_names_to_consoles_with_that_view() {
     assert_eq!(names(&["--mode", "ssh"]), ["shell"]);
     assert_eq!(names(&[]).len(), 4);
 }
+
+#[test]
+fn os_cloud_completes_the_clouds_of_clouds_yaml() {
+    let dir = tempfile::tempdir().unwrap();
+    let clouds = dir.path().join("clouds.yaml");
+    std::fs::write(
+        &clouds,
+        "clouds:\n  example-prod:\n    auth:\n      password: secret\n  example-staging:\n    region_name: a\n",
+    )
+    .unwrap();
+    let config = dir.path().join("console.toml");
+    std::fs::write(
+        &config,
+        format!("[defaults]\nclouds_file = \"{}\"\n", clouds.display()),
+    )
+    .unwrap();
+    let config = config.to_str().unwrap();
+    let words = [
+        "tui",
+        "--config",
+        config,
+        "--os-project",
+        "lab",
+        "--os-cloud",
+        "example-",
+    ];
+    // Names that a real clouds.yaml of the machine will not have.
+    assert_eq!(
+        complete(&words, words.len()),
+        ["example-prod", "example-staging"]
+    );
+    assert_eq!(
+        complete(&["--config", config, "-o", "cloud=example-s"], 4),
+        ["cloud=example-staging"]
+    );
+}

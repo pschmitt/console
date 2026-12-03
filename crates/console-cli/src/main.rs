@@ -170,7 +170,12 @@ struct ProjectArgs {
     os_project: Option<String>,
     /// The cloud of clouds.yaml for --os-project (default: $OS_CLOUD, else the
     /// configured one)
-    #[arg(long, value_name = "CLOUD", requires = "os_project")]
+    #[arg(
+        long,
+        value_name = "CLOUD",
+        requires = "os_project",
+        add = ArgValueCompleter::new(complete_clouds)
+    )]
     os_cloud: Option<String>,
 }
 
@@ -456,12 +461,33 @@ fn complete_views(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
         .collect()
 }
 
+fn complete_clouds(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = prefix.to_str() else {
+        return Vec::new();
+    };
+    let config = CompletionContext::read().load().unwrap_or_default();
+    console_core::search::clouds(&config)
+        .into_iter()
+        .filter(|cloud| cloud.starts_with(prefix))
+        .map(CompletionCandidate::new)
+        .collect()
+}
+
 fn complete_options(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
     let Some(prefix) = prefix.to_str() else {
         return Vec::new();
     };
     let kind = CompletionContext::read().kind();
     if let Some((key, value)) = prefix.split_once('=') {
+        if key == "cloud" {
+            return complete_clouds(value.as_ref())
+                .into_iter()
+                .map(|cloud| {
+                    let cloud = cloud.get_value().to_string_lossy();
+                    CompletionCandidate::new(format!("{key}={cloud}"))
+                })
+                .collect();
+        }
         let values: &[&str] = match key {
             "keymap" => &["de", "us"],
             "read_only" | "view_only" | "resize_remote" | "allow_remote" | "allow_insecure"

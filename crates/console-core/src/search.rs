@@ -264,6 +264,23 @@ fn files(config: &Config, kind: Kind) -> Vec<PathBuf> {
     files
 }
 
+/// The clouds of every `clouds.yaml` the configuration names or the
+/// OpenStack client would read, each once, in file order.
+pub fn clouds(config: &Config) -> Vec<String> {
+    let mut names = Vec::new();
+    for file in files(config, Kind::Openstack) {
+        for name in read(&file)
+            .map(|text| cloud_names(&text))
+            .unwrap_or_default()
+        {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
 /// Every account, the ones the configuration uses first (their results are
 /// the likeliest to be wanted). A name is taken from the first file that has
 /// it.
