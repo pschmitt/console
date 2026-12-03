@@ -631,14 +631,12 @@ fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
     run::prompt_for_password(&mut console)?;
     let view = console.view(requested)?;
     run::unlock_view(view, run::unlock_rbw)?;
-    run::session(&console, || {
-        tui::show(
-            &console,
-            view,
-            &settings,
-            args.display.fullscreen(settings.fullscreen),
-        )
-    })
+    tui::show(
+        &console,
+        view,
+        &settings,
+        args.display.fullscreen(settings.fullscreen),
+    )
 }
 
 fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {

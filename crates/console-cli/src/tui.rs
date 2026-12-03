@@ -84,7 +84,8 @@ enum Exit {
     Quit,
 }
 
-/// Show a graphical view full-screen until the user leaves.
+/// Show a view full-screen until the user leaves, with the console's start
+/// command, wait and stop command on the same loading screen.
 pub fn show(
     console: &Console,
     view: &View,
@@ -92,21 +93,37 @@ pub fn show(
     fullscreen: bool,
 ) -> Result<i32> {
     if !view.target.graphical() && openstack_log(view).is_none() {
-        return crate::run::external(console, view);
+        return crate::run::session(console, || crate::run::external(console, view));
     }
-    let keys = Keys::new(&settings.keys)?;
     let mut screen = Screen::enter();
+    crate::run::session_with(
+        console,
+        &mut screen,
+        |screen, field, command| run_hook(screen, &console.name, field, command),
+        |screen, target| wait_for(screen, &console.name, target),
+        |screen| show_on(screen, console, view, settings, fullscreen),
+    )
+}
+
+fn show_on(
+    screen: &mut Screen,
+    console: &Console,
+    view: &View,
+    settings: &console_core::config::TuiSettings,
+    fullscreen: bool,
+) -> Result<i32> {
+    let keys = Keys::new(&settings.keys)?;
     let mut view = view;
     loop {
         let more = console.views.len() > 1;
         let exit = if let Some(endpoint) = openstack_log(view) {
-            log::show(&mut screen, &console.name, endpoint, more, &keys)?
+            log::show(screen, &console.name, endpoint, more, &keys)?
         } else if matches!(view.target, Target::OciSerial(_)) {
-            oci_serial(&mut screen, console, view, &keys)?
+            oci_serial(screen, console, view, &keys)?
         } else if let Target::Ssh(target) = &view.target {
-            ssh_session(&mut screen, console, target, &keys)?
+            ssh_session(screen, console, target, &keys)?
         } else if view.target.graphical() {
-            viewer_loop(&mut screen, console, view, more, &keys, fullscreen)?
+            viewer_loop(screen, console, view, more, &keys, fullscreen)?
         } else {
             return screen.suspend(|| crate::run::external(console, view));
         };
@@ -358,13 +375,17 @@ fn run_hook(screen: &mut Screen, name: &str, field: &str, command: &str) -> Resu
     let mut child = crate::run::spawn_hook(field, command)?;
     let started = Instant::now();
     let heading = format!("Preparing {name}");
+    let step = if field == "stop_command" {
+        "running the stop command"
+    } else {
+        "running the start command"
+    };
     loop {
         if let Some(status) = child.try_wait()? {
             return crate::run::hook_result(field, status);
         }
         screen.terminal().draw(|frame| {
-            let mut lines =
-                loading_screen(&heading, "running the start command", started.elapsed(), "");
+            let mut lines = loading_screen(&heading, step, started.elapsed(), "");
             lines.truncate(4);
             lines.push(Line::from("Ctrl+C or Esc cancels".dim()));
             render_loading(frame, frame.area(), lines);
