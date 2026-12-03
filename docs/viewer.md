@@ -26,6 +26,11 @@ another terminal, `Ctrl+R` checks again. Run as root through `sudo`, the
 viewer only talks to a tmux server that belongs to root or to the user who
 started `sudo`.
 
+A picture placed through tmux belongs to the terminal, not to the pane.
+When the pane goes away under Console (closed, killed with its window),
+Console deletes its pictures on the terminals that showed the pane last,
+then exits with status 129.
+
 ## Keyboard and mouse
 
 Keys go to the remote desktop as X keysyms. When the server takes QEMU

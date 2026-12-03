@@ -230,6 +230,7 @@ fn main() -> ExitCode {
         .completer("console")
         .complete();
     let cli = Cli::parse();
+    console_core::viewer::clean_up_on_hangup();
     let config = cli.config.as_deref();
     let result = match cli.command {
         Some(Cmd::Open(args)) => open(config, &args),
@@ -250,6 +251,11 @@ fn main() -> ExitCode {
         }
         None => open(config, &cli.open),
     };
+    // The terminal went away under us: its pictures go with it, and nothing
+    // is left to read an error.
+    if console_core::viewer::hung_up() {
+        return ExitCode::from(129);
+    }
     match result {
         Ok(code) => ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1)),
         Err(e) if e.is::<console_core::terminal::Quit>() => ExitCode::SUCCESS,

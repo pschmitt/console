@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Closing or killing the tmux pane Console runs in no longer leaves its picture on the terminal.
+
 - Rename `--view` to `--mode` (`-m`).
 
 - Add `--pikvm` (and `--view pikvm`) for a PiKVM's graphical view; `--vnc` no longer completes PiKVMs.

@@ -19,6 +19,67 @@
 pub mod graphics;
 pub mod session;
 
+/// Set by SIGHUP once [`clean_up_on_hangup`] is installed.
+static HUNG_UP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HANGUP_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+extern "C" fn on_hangup(_: libc::c_int) {
+    HUNG_UP.store(true, std::sync::atomic::Ordering::SeqCst);
+    let fd = HANGUP_PIPE.load(std::sync::atomic::Ordering::SeqCst);
+    if fd >= 0 {
+        // SAFETY: write(2) is async-signal-safe; one byte to our own pipe.
+        unsafe { libc::write(fd, b"h".as_ptr().cast(), 1) };
+    }
+}
+
+/// When the terminal hangs up (a closed tmux pane, a killed window), delete
+/// the pictures from the terminals that showed them, then exit with 129 as
+/// SIGHUP would have. Without this, a picture placed through tmux stays on
+/// the terminal, over whatever comes next.
+pub fn clean_up_on_hangup() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let mut fds = [0; 2];
+        // SAFETY: pipe2 fills the two descriptors on success.
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return;
+        }
+        let [read, write] = fds;
+        HANGUP_PIPE.store(write, std::sync::atomic::Ordering::SeqCst);
+        let spawned = std::thread::Builder::new()
+            .name("hangup".to_owned())
+            .spawn(move || {
+                let mut byte = 0u8;
+                // SAFETY: a blocking read of one byte from our own pipe.
+                while unsafe { libc::read(read, (&raw mut byte).cast(), 1) } != 1 {}
+                graphics::renderer::forget_images();
+                // SAFETY: _exit ends the process at once, as SIGHUP would.
+                unsafe { libc::_exit(128 + libc::SIGHUP) };
+            });
+        if spawned.is_err() {
+            return;
+        }
+        // SAFETY: plain sigaction(2) with an async-signal-safe handler.
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = on_hangup as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(libc::SIGHUP, &action, std::ptr::null_mut());
+        }
+    });
+}
+
+/// Did the terminal hang up? Then [`graphics::renderer::forget_images`] has
+/// run, or runs now: for a caller about to exit on the error the hang-up
+/// caused, before the cleanup thread got to it.
+pub fn hung_up() -> bool {
+    let hung_up = HUNG_UP.load(std::sync::atomic::Ordering::SeqCst);
+    if hung_up {
+        graphics::renderer::forget_images();
+    }
+    hung_up
+}
+
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 

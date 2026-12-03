@@ -98,6 +98,28 @@ pub fn write_visible_or_former(
     write_at_origin(out, bytes, pane, origin)
 }
 
+/// Write raw Kitty commands to the terminals of the clients that showed the
+/// pane last (or show it now). For a pane that is gone: tmux has nothing to
+/// pass them through anymore, and the pictures are the terminal's.
+pub fn write_to_last_viewers(bytes: &[u8]) {
+    if !in_tmux() {
+        return;
+    }
+    let ttys = {
+        let state = viewer_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut ttys = state.viewers.clone().unwrap_or_default();
+        ttys.extend(state.former.iter().cloned());
+        ttys.sort();
+        ttys.dedup();
+        ttys
+    };
+    for tty in ttys {
+        let _ = write_to_client_terminal(&tty, bytes);
+    }
+}
+
 /// A tmux client's terminal device: `/dev/pts/N` or `/dev/ttyN`.
 fn client_terminal_path(tty: &str) -> bool {
     let digits = |s: &str| !s.is_empty() && s.len() <= 6 && s.bytes().all(|b| b.is_ascii_digit());

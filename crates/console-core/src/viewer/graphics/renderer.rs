@@ -50,6 +50,20 @@ fn cell_pixel_size_from_winsize(size: libc::winsize) -> Option<(u32, u32)> {
 const MAX_OUTPUT_BATCH_BYTES: usize = 64 * 1024;
 const TMUX_OVERLAY_Z: i32 = -1;
 
+/// Delete every image of the ring on the terminals that showed the pane
+/// last: for a pane that went away (closed, killed) with a picture on screen.
+/// Runs once; a second caller waits for the first.
+pub fn forget_images() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(|| {
+        let mut bytes = Vec::new();
+        for image_id in IMAGE_IDS {
+            kitty::delete_image(&mut bytes, image_id);
+        }
+        transport::write_to_last_viewers(&bytes);
+    });
+}
+
 fn inactive_image_id(active: Option<u32>) -> u32 {
     let next = active
         .and_then(|active| IMAGE_IDS.iter().position(|image_id| *image_id == active))
