@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, bail};
-use console_core::config::{Console, Target, View};
+use console_core::config::{Console, Target, View, WaitFor};
 use console_core::endpoint::{Secret, VncSource};
 use zeroize::Zeroizing;
 
@@ -161,22 +161,29 @@ pub fn session(console: &Console, open: impl FnOnce() -> Result<i32>) -> Result<
         console,
         &mut (),
         |(), field, command| run_hook(field, command),
+        |(), wait| wait_blocking(&console.name, wait),
         |()| open(),
     )
 }
 
 /// [`session`], with HOOK running the start and stop commands (the picker
-/// shows them on its loading screen) and STATE passed to both.
+/// shows them on its loading screen), WAIT waiting for `wait_for` after the
+/// start command, and STATE passed to all of them.
 pub fn session_with<S: ?Sized>(
     console: &Console,
     state: &mut S,
     mut hook: impl FnMut(&mut S, &str, &str) -> Result<()>,
+    wait: impl FnOnce(&mut S, &WaitFor) -> Result<()>,
     open: impl FnOnce(&mut S) -> Result<i32>,
 ) -> Result<i32> {
     let result = match &console.start_command {
         Some(command) => hook(state, "start_command", command),
         None => Ok(()),
     }
+    .and_then(|()| match &console.wait_for {
+        Some(target) => wait(state, target),
+        None => Ok(()),
+    })
     .and_then(|()| open(state));
     let cleanup = match &console.stop_command {
         Some(command) => hook(state, "stop_command", command),
@@ -189,6 +196,34 @@ pub fn session_with<S: ?Sized>(
         (Err(err), Err(cleanup)) if err.is::<console_core::terminal::Quit>() => Err(cleanup),
         (Err(err), Err(cleanup)) => Err(err.context(format!("{cleanup:#}"))),
     }
+}
+
+/// Wait until TARGET accepts connections, or its timeout runs out.
+fn wait_blocking(name: &str, target: &WaitFor) -> Result<()> {
+    if std::io::stderr().is_terminal() {
+        eprintln!(
+            "console: waiting for {}:{} ({name})…",
+            target.host, target.port
+        );
+    }
+    let deadline = std::time::Instant::now() + target.timeout;
+    while !target.reachable() {
+        if std::time::Instant::now() >= deadline {
+            return Err(wait_timeout_error(target));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    Ok(())
+}
+
+/// The error for a `wait_for` that ran out of time.
+pub fn wait_timeout_error(target: &WaitFor) -> anyhow::Error {
+    anyhow::anyhow!(
+        "wait_for: {}:{} did not answer within {}s",
+        target.host,
+        target.port,
+        target.timeout.as_secs()
+    )
 }
 
 fn run_hook(field: &str, command: &str) -> Result<()> {
@@ -231,7 +266,7 @@ mod tests {
     #[test]
     fn hooks_run_around_the_session_and_stop_runs_after_a_failed_start() {
         let mut console = console_core::Config::parse(
-            "[consoles.c]\ntype = \"command\"\ncommand = \"true\"\nstart_command = \"s\"\nstop_command = \"t\"\n",
+            "[consoles.c]\ntype = \"command\"\ncommand = \"true\"\nstart_command = \"s\"\nstop_command = \"t\"\nwait_for = \"127.0.0.1:1\"\n",
             Path::new("c.toml"),
         )
         .unwrap()
@@ -245,6 +280,10 @@ mod tests {
                 calls.push(field.to_string());
                 Ok(())
             },
+            |calls, _| {
+                calls.push("wait_for".into());
+                Ok(())
+            },
             |calls| {
                 calls.push("open".into());
                 Ok(0)
@@ -252,7 +291,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(code, 0);
-        assert_eq!(calls, ["start_command", "open", "stop_command"]);
+        assert_eq!(calls, ["start_command", "wait_for", "open", "stop_command"]);
         calls.clear();
         let error = session_with(
             &console,
@@ -264,6 +303,7 @@ mod tests {
                 }
                 Ok(())
             },
+            |_, _| Ok(()),
             |calls| {
                 calls.push("open".into());
                 Ok(0)

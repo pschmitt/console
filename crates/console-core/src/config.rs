@@ -217,6 +217,10 @@ pub struct Entry {
 
     pub start_command: Option<String>,
     pub stop_command: Option<String>,
+    /// Where to wait, after `start_command`, until something answers.
+    pub wait_for: Option<String>,
+    /// How many seconds to wait for it.
+    pub wait_timeout: Option<u32>,
 
     // Direct VNC and RDP.
     pub host: Option<String>,
@@ -284,6 +288,8 @@ macro_rules! entry_fields {
             read_only: None,
             start_command: None,
             stop_command: None,
+            wait_for: None,
+            wait_timeout: None,
             host: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh]),
             port: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh]),
             allow_remote: Some(&[Kind::Vnc]),
@@ -432,6 +438,14 @@ impl Entry {
                 bail!("{field} must not be empty");
             }
         }
+        let wait_for = match &e.wait_for {
+            Some(target) => Some(WaitFor::parse(
+                target,
+                e.wait_timeout.unwrap_or(WaitFor::DEFAULT_TIMEOUT_SECS),
+            )?),
+            None if e.wait_timeout.is_some() => bail!("wait_timeout needs wait_for"),
+            None => None,
+        };
         let read_only = e.read_only.unwrap_or(false);
         let views = match &e.views {
             Some(v) if v.is_empty() => bail!("views must not be empty"),
@@ -485,6 +499,7 @@ impl Entry {
             read_only,
             start_command: e.start_command,
             stop_command: e.stop_command,
+            wait_for,
             views: out,
         })
     }
@@ -802,6 +817,68 @@ pub struct View {
     pub target: Target,
 }
 
+/// A TCP endpoint to wait for after the start command, for example a machine
+/// that was just powered on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitFor {
+    pub host: String,
+    pub port: u16,
+    pub timeout: std::time::Duration,
+}
+
+impl WaitFor {
+    pub const DEFAULT_TIMEOUT_SECS: u32 = 120;
+
+    /// `host:port`, `[v6]:port`, or a URL (`https://host/`) whose scheme
+    /// gives the port unless it names one.
+    pub fn parse(text: &str, timeout_secs: u32) -> Result<Self> {
+        if timeout_secs == 0 {
+            bail!("wait_timeout must be at least 1 second");
+        }
+        let text = text.trim();
+        let with_scheme = if text.contains("://") {
+            text.to_string()
+        } else {
+            format!("tcp://{text}")
+        };
+        let url = url::Url::parse(&with_scheme)
+            .map_err(|_| anyhow::anyhow!("wait_for must be host:port or a URL"))?;
+        let host = match url.host() {
+            Some(url::Host::Ipv6(address)) => address.to_string(),
+            Some(host) => host.to_string(),
+            None => bail!("wait_for must name a host"),
+        };
+        let port = url
+            .port()
+            .or(match url.scheme() {
+                "https" => Some(443),
+                "http" => Some(80),
+                "ssh" => Some(22),
+                "rdp" => Some(3389),
+                "vnc" => Some(5900),
+                _ => None,
+            })
+            .context("wait_for needs a port (host:port) or a URL scheme that implies one")?;
+        Ok(Self {
+            host,
+            port,
+            timeout: std::time::Duration::from_secs(u64::from(timeout_secs)),
+        })
+    }
+
+    /// Whether a TCP connection can be made right now.
+    pub fn reachable(&self) -> bool {
+        use std::net::ToSocketAddrs as _;
+        let Ok(addresses) = (self.host.as_str(), self.port).to_socket_addrs() else {
+            return false;
+        };
+        addresses.into_iter().any(|address| {
+            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(1))
+                .is_ok()
+        })
+    }
+}
+
 /// A resolved, checked console.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Console {
@@ -811,6 +888,8 @@ pub struct Console {
     pub read_only: bool,
     pub start_command: Option<String>,
     pub stop_command: Option<String>,
+    /// Waited for after `start_command` and before the session opens.
+    pub wait_for: Option<WaitFor>,
     /// At least one; the first is the default.
     pub views: Vec<View>,
 }
@@ -968,6 +1047,40 @@ fn check_name(name: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wait_for_takes_host_port_or_a_url() {
+        let wait = |text: &str| WaitFor::parse(text, 5).map(|w| (w.host, w.port));
+        assert_eq!(
+            wait("kvm.example.com:8443").unwrap(),
+            ("kvm.example.com".into(), 8443)
+        );
+        assert_eq!(
+            wait("https://kvm.example.com/").unwrap(),
+            ("kvm.example.com".into(), 443)
+        );
+        assert_eq!(wait("rdp://10.0.0.2").unwrap(), ("10.0.0.2".into(), 3389));
+        assert_eq!(wait("[::1]:22").unwrap(), ("::1".into(), 22));
+        assert!(wait("kvm.example.com").is_err());
+        assert!(WaitFor::parse("a:1", 0).is_err());
+    }
+
+    #[test]
+    fn wait_for_is_a_generic_setting() {
+        let c = Config::parse(
+            "[consoles.a]\ntype = \"command\"\ncommand = \"true\"\nwait_for = \"https://a.example.com\"\nwait_timeout = 9\n",
+            Path::new("c.toml"),
+        )
+        .unwrap();
+        let wait = c.console("a").unwrap().wait_for.unwrap();
+        assert_eq!((wait.port, wait.timeout.as_secs()), (443, 9));
+        let c = Config::parse(
+            "[consoles.a]\ntype = \"command\"\ncommand = \"true\"\nwait_timeout = 9\n",
+            Path::new("c.toml"),
+        )
+        .unwrap();
+        assert!(c.console("a").is_err());
+    }
+
     use super::*;
 
     fn config(toml: &str) -> Config {

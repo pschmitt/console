@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `wait_for` and `wait_timeout`: after `start_command`, wait until a `host:port` or URL accepts connections (for a machine that was just powered on) before the session opens.
+
 - `--os-project` completes the projects the last global search found, of the `--os-cloud` (or `$OS_CLOUD`) cloud.
 - `--os-cloud` and `-o cloud=` complete the clouds of `clouds.yaml` (the configured `clouds_file`, `$OS_CLIENT_CONFIG_FILE` and the standard locations).
 

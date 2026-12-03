@@ -132,8 +132,14 @@ fn from_uri(uri: &str, overrides: &mut Entry) -> Result<(String, Entry)> {
     }
     let pairs: Vec<String> = url.query_pairs().map(|(k, v)| format!("{k}={v}")).collect();
     let query = settings(&pairs)?;
-    if query.start_command.is_some() || query.stop_command.is_some() {
-        bail!("set start_command and stop_command in trusted configuration or with --option");
+    if query.start_command.is_some()
+        || query.stop_command.is_some()
+        || query.wait_for.is_some()
+        || query.wait_timeout.is_some()
+    {
+        bail!(
+            "set start_command, stop_command and wait_for in trusted configuration or with --option"
+        );
     }
     if query.identity_command.is_some() {
         bail!("set identity_command in trusted configuration or with --option");

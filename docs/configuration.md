@@ -59,6 +59,8 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 | `read_only` | Never send keyboard or mouse input | `false` |
 | `start_command` | Run before opening a console session | |
 | `stop_command` | Run after the session ends or startup fails | |
+| `wait_for` | After `start_command`, wait until this accepts TCP connections: `host:port` or a URL (`https://kvm.example.com`) | |
+| `wait_timeout` | Seconds to wait for `wait_for` | `120` |
 | `ssh` | An SSH session to the host, as its `ssh` view (see [SSH](#ssh)) | |
 
 The views of each type:
@@ -104,8 +106,9 @@ start_command = 'ssh -fNM -S ~/.ssh/console-workstation -o BatchMode=yes -o Exit
 stop_command = 'if ssh -S ~/.ssh/console-workstation -O check jump.example.com; then ssh -S ~/.ssh/console-workstation -O exit jump.example.com; fi'
 ```
 
-For a PiKVM, point the hooks at local power-control scripts. Have the
-start script wait for the PiKVM to become reachable before returning.
+For a PiKVM, point `start_command` at a local power-control script and set
+`wait_for` to its URL: Console waits (with a cancellable loading screen in the
+picker) until the PiKVM answers before it opens the session.
 
 ### Graphical consoles (`vnc`, and the `vnc` view of `openstack` and `oci`)
 

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 
 use anyhow::Result;
-use console_core::config::{Config, Console, Kind, Target, View, ViewKind};
+use console_core::config::{Config, Console, Kind, Target, View, ViewKind, WaitFor};
 use console_core::discovery::{self, Answer, Cache, Info};
 use console_core::endpoint::OpenStackConsole;
 use console_core::serial::LogMode;
@@ -383,6 +383,50 @@ fn run_hook(screen: &mut Screen, name: &str, field: &str, command: &str) -> Resu
                 let _ = child.wait();
             }
             anyhow::bail!("{field} cancelled");
+        }
+    }
+}
+
+/// Wait for TARGET to accept connections behind a loading screen. The probe
+/// runs on a thread, so the screen stays live and Ctrl+C or Esc cancels.
+fn wait_for(screen: &mut Screen, name: &str, target: &WaitFor) -> Result<()> {
+    let (done, answer) = std::sync::mpsc::channel();
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let probe_target = target.clone();
+    let probe_cancelled = cancelled.clone();
+    thread::spawn(move || {
+        while !probe_cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            if probe_target.reachable() {
+                let _ = done.send(());
+                return;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    });
+    let started = Instant::now();
+    let heading = format!("Preparing {name}");
+    let detail = format!("waiting for {}:{}", target.host, target.port);
+    loop {
+        if answer.try_recv().is_ok() {
+            return Ok(());
+        }
+        if started.elapsed() >= target.timeout {
+            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            return Err(crate::run::wait_timeout_error(target));
+        }
+        screen.terminal().draw(|frame| {
+            let mut lines = loading_screen(&heading, &detail, started.elapsed(), "");
+            lines.truncate(4);
+            lines.push(Line::from("Ctrl+C or Esc cancels".dim()));
+            render_loading(frame, frame.area(), lines);
+        })?;
+        if event::poll(Duration::from_millis(100))?
+            && let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+            && (is_interrupt(key) || key.code == KeyCode::Esc)
+        {
+            cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+            anyhow::bail!("wait_for cancelled");
         }
     }
 }
@@ -2026,6 +2070,7 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                 }
                 run_hook(screen, &console.name, field, command)
             },
+            |screen, target| wait_for(screen, &console.name, target),
             |screen| {
                 let mut view = console.views[index].clone();
                 loop {
