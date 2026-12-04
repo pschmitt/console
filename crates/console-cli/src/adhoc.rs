@@ -55,7 +55,7 @@ pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console
     overrides
         .password_command
         .clone_from(&args.password_command);
-    let entry = overrides.with_defaults(&base);
+    let entry = overrides.over(&base);
     let mut console = entry
         .resolve(&name, &config.defaults)
         .with_context(|| format!("console \"{name}\""))
@@ -266,6 +266,17 @@ mod tests {
             "hunter2"
         );
         assert!(!format!("{c:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn a_configured_ssh_section_survives_the_overrides() {
+        let config = Config::parse(
+            "[consoles.kvm]\ntype = \"pikvm\"\nurl = \"https://kvm.example\"\npassword_command = \"true\"\n\n[consoles.kvm.ssh]\nhost = \"{name}\"\n",
+            std::path::Path::new("c.toml"),
+        )
+        .unwrap();
+        let c = resolve(&config, "kvm", &args("kvm")).unwrap();
+        assert!(c.view(Some(ViewKind::Ssh)).is_ok(), "{:?}", c.views);
     }
 
     #[test]

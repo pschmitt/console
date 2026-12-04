@@ -373,6 +373,18 @@ impl Entry {
         self
     }
 
+    /// This entry laid over BASE, the same console or the same defaults:
+    /// unlike [`Entry::with_defaults`], BASE's `[ssh]` section carries over
+    /// when this entry has none.
+    pub fn over(self, base: &Entry) -> Self {
+        let own_ssh = self.ssh.is_some();
+        let mut out = self.with_defaults(base);
+        if !own_ssh {
+            out.ssh.clone_from(&base.ssh);
+        }
+        out
+    }
+
     /// Settings that do not apply to KIND. Defaults are not checked this way:
     /// they apply to whatever takes them.
     pub(crate) fn foreign_fields(&self, kind: Kind) -> Vec<&'static str> {
@@ -978,7 +990,7 @@ impl Config {
 
     /// Entries and defaults of OTHER win over this one's.
     pub fn merge(mut self, other: Self) -> Self {
-        self.defaults = other.defaults.with_defaults(&self.defaults);
+        self.defaults = other.defaults.over(&self.defaults);
         self.consoles.extend(other.consoles);
         self.discover.extend(other.discover);
         self.tui.keys.extend(other.tui.keys);
@@ -1262,6 +1274,18 @@ cloud = "test"
         assert_eq!(d.port, 5901);
         assert!(merged.console("other").is_ok());
         assert_eq!(merged.names().count(), 2);
+    }
+
+    #[test]
+    fn user_defaults_keep_the_system_ssh_section() {
+        let system = config("[defaults.ssh]\nuser = \"ops\"\n");
+        let user = config("[defaults]\nkeymap = \"us\"\n");
+        let merged = system.merge(user);
+        assert_eq!(
+            merged.defaults.ssh.and_then(|s| s.user).as_deref(),
+            Some("ops")
+        );
+        assert_eq!(merged.defaults.keymap.as_deref(), Some("us"));
     }
 
     #[test]
