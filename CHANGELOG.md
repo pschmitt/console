@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add `-q`/`--query TEXT`: open the picker with TEXT typed into its filter.
+- Add `-g`/`--group GROUP`: the picker lists only the consoles of that group.
 - `ipmi` consoles get a `vnc` view (KVM): the BMC's web KVM in the graphical viewer, with keyboard and mouse. The BMC is identified through Redfish and only Supermicro (X10/X11, ATEN HTML5 iKVM, AST2100 video) is driven; others are refused by name. The view needs `username`. Its certificate is trusted on first use (`known_bmcs` in console's state directory) unless `tls_fingerprint` pins one.
 - Add `tls_verify = false` for `pikvm` and the `ipmi` web KVM: accept any certificate.
 - TLS connections (PiKVM, RDP, the BMC web KVM) accept TLS 1.2 servers too; only TLS 1.3 was built in.

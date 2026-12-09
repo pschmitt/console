@@ -120,6 +120,11 @@ The mouse and other guest keys go to the remote desktop. See
 `console` (or `console tui`) lists the configured consoles, with entries
 that do not check out marked as invalid.
 
+`console -q TEXT` (`--query`) opens it with TEXT already typed into the
+filter, so only the matching consoles are listed: `console -q edge-001`.
+`console -g GROUP` (`--group`) lists only the consoles whose `group` is
+GROUP (case does not matter); the filter then searches within them.
+
 ### One OpenStack project
 
 ```sh

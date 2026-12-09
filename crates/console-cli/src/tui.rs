@@ -782,6 +782,8 @@ struct Picker {
     icons: bool,
     /// What discovery knows about the consoles, by name.
     info: BTreeMap<String, Info>,
+    /// `--group`: list only the consoles of this group.
+    only_group: Option<String>,
     /// Are there `[discover]` sections to ask again?
     discovers: bool,
     divider: Option<Divider>,
@@ -825,6 +827,7 @@ impl Picker {
         Self {
             rows,
             filter: String::new(),
+            only_group: None,
             filtering: true,
             filter_area: Rect::default(),
             state,
@@ -849,6 +852,13 @@ impl Picker {
             focused_view: None,
             last_click: None,
         }
+    }
+
+    /// Type QUERY into the filter, as `--query` does, and select the first match.
+    fn search(&mut self, query: &str) {
+        self.filter = query.to_string();
+        self.filtering = true;
+        self.state.select((!self.visible().is_empty()).then_some(0));
     }
 
     /// Take over the consoles of CONFIG, keeping the filter, the layout and
@@ -882,6 +892,15 @@ impl Picker {
         self.rows
             .iter()
             .enumerate()
+            .filter(|(_, r)| {
+                self.only_group.as_ref().is_none_or(|only| {
+                    r.console.as_ref().is_ok_and(|c| {
+                        c.group
+                            .as_ref()
+                            .is_some_and(|g| g.eq_ignore_ascii_case(only))
+                    })
+                })
+            })
             .filter(|(_, r)| {
                 needle.is_empty()
                     || r.name.to_lowercase().contains(&needle)
@@ -2079,11 +2098,19 @@ fn new_connection(
 }
 
 /// The picker: choose a console and open it; back to the list afterwards.
-pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
+pub fn pick(
+    config: Config,
+    read_only: bool,
+    fullscreen: bool,
+    query: Option<&str>,
+    group: Option<&str>,
+) -> Result<i32> {
     let keys = Keys::new(&config.tui.keys)?;
     let mut hosts = Hosts::new(config);
     let (mut config, info) = hosts.list();
     let mut picker = Picker::new(&config, read_only);
+    picker.only_group = group.map(str::to_string);
+    picker.search(query.unwrap_or_default());
     picker.check_keys(&keys);
     picker.discovers = !hosts.base.discover.is_empty();
     picker.info = info;
@@ -2907,6 +2934,51 @@ group = "edge-b"
                 assert!(label.iter().all(|cell| cell.fg == PICKER_TEXT));
             }
         }
+    }
+
+    #[test]
+    fn a_query_fills_the_filter_and_selects_the_first_match() {
+        let mut picker = Picker::new(&config(), false);
+        picker.search("WEB");
+        assert_eq!(picker.filter, "WEB");
+        let visible = picker.visible();
+        assert!(!visible.is_empty());
+        assert!(visible.iter().all(|&i| picker.rows[i].name != "lab"));
+        assert_eq!(picker.state.selected(), Some(0));
+        picker.search("no such console");
+        assert_eq!(picker.state.selected(), None);
+    }
+
+    #[test]
+    fn a_group_limits_the_picker_to_its_consoles() {
+        let config = Config::parse(
+            r#"
+[consoles.a]
+type = "vnc"
+group = "Edge-1"
+
+[consoles.b]
+type = "vnc"
+group = "edge-2"
+
+[consoles.c]
+type = "vnc"
+"#,
+            std::path::Path::new("c.toml"),
+        )
+        .unwrap();
+        let mut picker = Picker::new(&config, false);
+        picker.only_group = Some("edge-1".into());
+        picker.search("");
+        let names = |p: &Picker| {
+            p.visible()
+                .into_iter()
+                .map(|i| p.rows[i].name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&picker), ["a"]);
+        picker.search("b");
+        assert!(names(&picker).is_empty());
     }
 
     #[test]

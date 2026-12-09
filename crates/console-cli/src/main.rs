@@ -181,6 +181,12 @@ struct ProjectArgs {
         add = ArgValueCompleter::new(complete_clouds)
     )]
     os_cloud: Option<String>,
+    /// Picker only: open it with this search typed into its filter
+    #[arg(short, long, value_name = "TEXT", add = ArgValueCompleter::new(complete_names))]
+    query: Option<String>,
+    /// Picker only: list the consoles of this group only
+    #[arg(short, long, value_name = "GROUP", add = ArgValueCompleter::new(complete_groups))]
+    group: Option<String>,
 }
 
 #[derive(Args, Debug)]
@@ -249,6 +255,12 @@ fn main() -> ExitCode {
         None if cli.open.target.is_some() && cli.project.os_project.is_some() => Err(
             anyhow::anyhow!("--os-project lists a project in the picker: give no target"),
         ),
+        None if cli.open.target.is_some() && cli.project.query.is_some() => Err(anyhow::anyhow!(
+            "--query searches the picker: give no target"
+        )),
+        None if cli.open.target.is_some() && cli.project.group.is_some() => Err(anyhow::anyhow!(
+            "--group narrows the picker: give no target"
+        )),
         None if cli.open.target.is_none() => {
             if let Some(view) = cli.open.view_flag() {
                 Err(anyhow::anyhow!("--{} needs a target", view.as_str()))
@@ -405,6 +417,24 @@ impl CompletionContext {
             self.load()?.consoles.get(target)?.kind
         })
     }
+}
+
+/// The groups of the configured consoles.
+fn complete_groups(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
+    let Some(prefix) = prefix.to_str() else {
+        return Vec::new();
+    };
+    let Some(config) = CompletionContext::read().load() else {
+        return Vec::new();
+    };
+    config
+        .names()
+        .filter_map(|name| config.console(name).ok()?.group)
+        .filter(|group| group.starts_with(prefix))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .map(CompletionCandidate::new)
+        .collect()
 }
 
 fn complete_names(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
@@ -621,7 +651,13 @@ fn pick(
         None => Config::load(config)?,
     };
     let fullscreen = display.fullscreen(config.tui.fullscreen);
-    tui::pick(config, read_only, fullscreen)
+    tui::pick(
+        config,
+        read_only,
+        fullscreen,
+        project.query.as_deref(),
+        project.group.as_deref(),
+    )
 }
 
 fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
@@ -846,6 +882,18 @@ mod tests {
             assert_eq!(project.os_project.as_deref(), Some("lab"));
         }
         assert!(Cli::try_parse_from(["console", "--os-cloud", "prod"]).is_err());
+        for args in [
+            ["console", "-q", "edge", "-g", "fra"].as_slice(),
+            &["console", "tui", "--query=edge", "--group", "fra"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let project = match cli.command {
+                Some(Cmd::Tui(tui)) => tui.project,
+                _ => cli.project,
+            };
+            assert_eq!(project.query.as_deref(), Some("edge"));
+            assert_eq!(project.group.as_deref(), Some("fra"));
+        }
         let cli = Cli::try_parse_from(["console", "ls", "--json"]).unwrap();
         assert!(matches!(
             cli.command,
