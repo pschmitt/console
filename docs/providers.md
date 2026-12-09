@@ -110,6 +110,22 @@ client left open), and power on and off as built-in extra commands
 (`ipmitool chassis power`). The password reaches `ipmitool` in
 `IPMI_PASSWORD` (`-E`). `ipmitool`'s own escape (`~.`) ends the session too.
 
+The `vnc` view is the screen of the BMC's web KVM, with keyboard and mouse.
+The BMC is identified by its Redfish service root first, and only vendors
+console knows are driven:
+
+- **Supermicro** (X10 and X11, ATEN firmware): a login on the web
+  interface, the token of its HTML5 KVM page, then ATEN's RFB dialect on a
+  WebSocket with AST2100 video. The web session is logged out when the
+  console closes.
+
+Any other BMC (iDRAC, iLO, XClarity, ...) and a Supermicro firmware without
+that HTML5 KVM are refused, with what the BMC said it is. The certificate is
+trusted on first use unless `tls_fingerprint` or `tls_verify` say otherwise
+(see [the configuration](configuration.md#ipmi)). The password goes in the
+login request and a Redfish `Authorization` header, never in a URL or the
+log.
+
 Needs: `ipmitool` (the Nix package brings it).
 
 ## `ssh`

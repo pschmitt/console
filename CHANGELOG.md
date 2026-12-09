@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ipmi` consoles get a `vnc` view (KVM): the BMC's web KVM in the graphical viewer, with keyboard and mouse. The BMC is identified through Redfish and only Supermicro (X10/X11, ATEN HTML5 iKVM, AST2100 video) is driven; others are refused by name. The view needs `username`. Its certificate is trusted on first use (`known_bmcs` in console's state directory) unless `tls_fingerprint` pins one.
+- Add `tls_verify = false` for `pikvm` and the `ipmi` web KVM: accept any certificate.
+- TLS connections (PiKVM, RDP, the BMC web KVM) accept TLS 1.2 servers too; only TLS 1.3 was built in.
 - Reconnect (`restart`) is `F5` only: `Ctrl+R` reached the remote shell's history search too often. Set `restart = ["ctrl-r", "f5"]` under `[tui.keys]` to get it back.
 - IPMI Serial over LAN runs in a pane of the TUI, like SSH: Esc Esc (or the detach key) goes back to the picker.
 - Consoles take `group`, which the picker lists them under, and `metadata`, a table of your own labels (strings, numbers, booleans, lists) that the Details pane shows and the search matches.

@@ -85,6 +85,9 @@ pub struct Options {
     pub fingerprint: Option<[u8; 32]>,
     /// Extra CA certificates, PEM.
     pub ca_file: Option<PathBuf>,
+    /// Accept any certificate (`tls_verify = false`): the connection is
+    /// encrypted but not authenticated.
+    pub insecure: bool,
     /// The KVM switch port, as kvmd GPIO channels.
     pub switch: Option<Switch>,
 }
@@ -156,9 +159,9 @@ pub fn parse_fingerprint(text: &str) -> Option<[u8; 32]> {
 /// Accepts exactly one certificate, by its SHA-256, and still checks that the
 /// server holds its key (the handshake signatures).
 #[derive(Debug)]
-struct Pinned {
-    fingerprint: [u8; 32],
-    algorithms: WebPkiSupportedAlgorithms,
+pub(crate) struct Pinned {
+    pub(crate) fingerprint: [u8; 32],
+    pub(crate) algorithms: WebPkiSupportedAlgorithms,
 }
 
 impl ServerCertVerifier for Pinned {
@@ -202,7 +205,89 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// Accepts any certificate, still checking the handshake signatures, and
+/// remembers the first one it saw. With `same` set, a later handshake must
+/// present that same certificate again.
+#[derive(Debug)]
+pub(crate) struct AnyCert {
+    pub(crate) seen: Mutex<Option<[u8; 32]>>,
+    pub(crate) same: bool,
+    pub(crate) algorithms: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for AnyCert {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let mut fingerprint = [0u8; 32];
+        fingerprint.copy_from_slice(Sha256::digest(end_entity.as_ref()).as_slice());
+        let mut seen = self.seen.lock().unwrap();
+        match *seen {
+            Some(first) if self.same && first != fingerprint => Err(
+                rustls::Error::InvalidCertificate(CertificateError::ApplicationVerificationFailure),
+            ),
+            Some(_) => Ok(ServerCertVerified::assertion()),
+            None => {
+                *seen = Some(fingerprint);
+                Ok(ServerCertVerified::assertion())
+            }
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+/// A TLS client that checks the server with VERIFIER.
+pub(crate) fn tls_config_with(
+    verifier: impl FnOnce(WebPkiSupportedAlgorithms) -> Arc<dyn ServerCertVerifier>,
+) -> Result<ClientConfig, &'static str> {
+    let provider: Arc<CryptoProvider> =
+        Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    let builder = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|_| "no usable TLS version")?;
+    Ok(builder
+        .dangerous()
+        .with_custom_certificate_verifier(verifier(provider.signature_verification_algorithms))
+        .with_no_client_auth())
+}
+
 fn tls_config(opts: &Options) -> Result<ClientConfig, Error> {
+    if opts.insecure {
+        return tls_config_with(|algorithms| {
+            Arc::new(AnyCert {
+                seen: Mutex::new(None),
+                same: false,
+                algorithms,
+            })
+        })
+        .map_err(Error::Connect);
+    }
     desktop_tls_config(opts.fingerprint, opts.ca_file.as_deref())
 }
 
@@ -255,7 +340,7 @@ fn add_ca_file(roots: &mut RootCertStore, path: &Path) -> Result<(), Error> {
 
 // ---------------------------------------------------------------------- HTTP
 
-type Io = TlsStream<TcpStream>;
+pub(crate) type Io = TlsStream<TcpStream>;
 
 /// What every request needs: where to go, who to be, and a TLS client.
 #[derive(Clone)]
@@ -330,10 +415,10 @@ impl Client {
     }
 }
 
-struct Response {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Body,
+pub(crate) struct Response {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: Body,
 }
 
 impl Response {
@@ -345,7 +430,7 @@ impl Response {
     }
 }
 
-async fn read_response(mut io: BufReader<Io>) -> Result<Response, Error> {
+pub(crate) async fn read_response(mut io: BufReader<Io>) -> Result<Response, Error> {
     let lost = |_| Error::Connect("connection lost");
     let mut head = Vec::new();
     let mut lines = Vec::new();
@@ -416,7 +501,7 @@ enum Mode {
 }
 
 /// A response body, de-chunked.
-struct Body {
+pub(crate) struct Body {
     io: BufReader<Io>,
     mode: Mode,
 }
@@ -483,7 +568,7 @@ impl Body {
     }
 
     /// The whole body, bounded.
-    async fn bytes(&mut self, max: usize) -> Result<Vec<u8>, Error> {
+    pub(crate) async fn bytes(&mut self, max: usize) -> Result<Vec<u8>, Error> {
         let mut out = Vec::new();
         while self.read(&mut out).await? > 0 {
             if out.len() > max {
@@ -919,7 +1004,7 @@ impl Drop for PiKvm {
 
 /// kvmd's name of a key: by scancode when the viewer gave one, else for the
 /// keys that type no character, by keysym.
-fn key_code(key: &Key) -> Option<&'static str> {
+pub(crate) fn key_code(key: &Key) -> Option<&'static str> {
     key.scancode
         .and_then(xt_code)
         .or_else(|| keysym_code(key.keysym))
@@ -1291,6 +1376,7 @@ mod tests {
             user: "admin".into(),
             fingerprint: Some(fingerprint),
             ca_file: None,
+            insecure: false,
             switch: switch.then(|| Switch {
                 output: "server0_switch".into(),
                 input: "server0_led".into(),

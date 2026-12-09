@@ -14,6 +14,7 @@
 //! The RFB client and the Kitty renderer are adapted from desktui and
 //! vnc-rs (MIT; see the notices next to their sources).
 
+pub mod bmc;
 pub mod config;
 pub mod discovery;
 pub mod endpoint;

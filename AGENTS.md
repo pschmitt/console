@@ -21,8 +21,8 @@ URLs, passwords, keys and cloud details as sensitive; use placeholders
   must not reach errors, logs or command lines; add a test when touching
   that path.
 - `crates/console-core/src/vnc/` and `.../src/viewer/graphics/` contain code adapted from desktui
-  and vnc-rs (MIT, Apache-2.0); keep their notices. Everything else is
-  GPL-3.0-only.
+  and vnc-rs (MIT, Apache-2.0), and `.../src/bmc/ast2100*.rs` code ported
+  from smkvm (MIT); keep their notices. Everything else is GPL-3.0-only.
 - Before changing GitHub Actions, check whether
   [pschmitt/ci-workflows](https://github.com/pschmitt/ci-workflows)
   provides a reusable workflow or action, and use `@main` for it.

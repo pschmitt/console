@@ -100,7 +100,8 @@ impl Kind {
             Self::Rdp => &[ViewKind::Rdp],
             Self::Openstack => &[ViewKind::Auto, ViewKind::Vnc],
             Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
-            Self::Command | Self::Ipmi => &[ViewKind::Serial],
+            Self::Command => &[ViewKind::Serial],
+            Self::Ipmi => &[ViewKind::Serial, ViewKind::Vnc],
             Self::Ssh => &[ViewKind::Ssh],
         }
     }
@@ -119,7 +120,8 @@ impl Kind {
                 ViewKind::Ssh,
             ],
             Self::Oci => &[ViewKind::Serial, ViewKind::Vnc, ViewKind::Ssh],
-            Self::Command | Self::Ipmi => &[ViewKind::Serial, ViewKind::Ssh],
+            Self::Command => &[ViewKind::Serial, ViewKind::Ssh],
+            Self::Ipmi => &[ViewKind::Serial, ViewKind::Vnc, ViewKind::Ssh],
             Self::Ssh => &[ViewKind::Ssh],
         }
     }
@@ -247,6 +249,9 @@ pub struct Entry {
     // PiKVM.
     pub url: Option<String>,
     pub tls_fingerprint: Option<String>,
+    /// Check the certificate (PiKVM, a BMC's web KVM). `false` accepts any:
+    /// the connection is still encrypted, but no longer authenticated.
+    pub tls_verify: Option<bool>,
     pub switch_output: Option<String>,
     pub switch_input: Option<String>,
 
@@ -321,7 +326,8 @@ macro_rules! entry_fields {
             port: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh, Kind::Ipmi]),
             allow_remote: Some(&[Kind::Vnc]),
             url: Some(&[Kind::Pikvm]),
-            tls_fingerprint: Some(&[Kind::Pikvm, Kind::Rdp]),
+            tls_fingerprint: Some(&[Kind::Pikvm, Kind::Rdp, Kind::Ipmi]),
+            tls_verify: Some(&[Kind::Pikvm, Kind::Ipmi]),
             switch_output: Some(&[Kind::Pikvm]),
             switch_input: Some(&[Kind::Pikvm]),
             username: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ssh, Kind::Ipmi]),
@@ -505,6 +511,10 @@ impl Entry {
             Some(v) => v.clone(),
             None => {
                 let mut views = kind.default_views().to_vec();
+                // The web KVM needs a user; ipmitool does not.
+                if kind == Kind::Ipmi && e.username.is_none() {
+                    views.retain(|v| *v != ViewKind::Vnc);
+                }
                 if self.ssh.is_some() && !views.contains(&ViewKind::Ssh) {
                     views.push(ViewKind::Ssh);
                 }
@@ -569,6 +579,45 @@ impl Entry {
             Kind::Oci => Some(Machine::Oci(self.oci(name)?.options().oci)),
             Kind::Ipmi => Some(Machine::Ipmi(self.ipmi()?)),
             _ => None,
+        })
+    }
+
+    /// The BMC's web KVM: the same host, over HTTPS.
+    fn bmc(&self) -> Result<crate::bmc::Options> {
+        let host = self.host.clone().context("host (the BMC) is missing")?;
+        if !endpoint::valid_host(&host) {
+            bail!("host must be a host name or an IP address, not a URL");
+        }
+        let user = self
+            .username
+            .clone()
+            .context("the vnc view of an ipmi console needs a username")?;
+        if user.is_empty() || user.chars().any(char::is_control) {
+            bail!("username must be a plain name");
+        }
+        let fingerprint = self
+            .tls_fingerprint
+            .as_deref()
+            .map(|f| {
+                crate::pikvm::parse_fingerprint(f).context(
+                    "tls_fingerprint must be a SHA-256 fingerprint (64 hex digits, colons allowed)",
+                )
+            })
+            .transpose()?;
+        let trust = match (fingerprint, self.tls_verify) {
+            (Some(_), Some(false)) => {
+                bail!("tls_verify = false checks nothing: drop tls_fingerprint")
+            }
+            (Some(fp), _) => crate::bmc::Trust::Pinned(fp),
+            (None, Some(false)) => crate::bmc::Trust::Insecure,
+            (None, _) => crate::bmc::Trust::FirstUse,
+        };
+        Ok(crate::bmc::Options {
+            host,
+            port: 443,
+            user,
+            trust,
+            known_bmcs: None,
         })
     }
 
@@ -757,14 +806,23 @@ impl Entry {
                 if password.is_none() {
                     bail!("a PiKVM needs password_file or password_command");
                 }
-                VncSource::PiKvm(pikvm_options(
+                let mut options = pikvm_options(
                     self.url.as_deref().context("url is missing")?,
                     self.username.clone(),
                     self.tls_fingerprint.clone(),
                     self.ca_file.as_deref().map(expand),
                     self.switch_output.clone(),
                     self.switch_input.clone(),
-                )?)
+                )?;
+                if self.tls_verify == Some(false) {
+                    if options.fingerprint.is_some() || options.ca_file.is_some() {
+                        bail!(
+                            "tls_verify = false checks nothing: drop tls_fingerprint and ca_file"
+                        );
+                    }
+                    options.insecure = true;
+                }
+                VncSource::PiKvm(options)
             }
             Kind::Openstack => VncSource::OpenStack(self.openstack(name)?),
             Kind::Oci => VncSource::Oci(self.oci(name)?),
@@ -780,7 +838,12 @@ impl Entry {
             }
             Kind::Command => bail!("a command console has no graphical view"),
             Kind::Ssh => bail!("an ssh console has no graphical view"),
-            Kind::Ipmi => bail!("an ipmi console has no graphical view"),
+            Kind::Ipmi => {
+                if password.is_none() {
+                    bail!("an ipmi console needs password_file or password_command");
+                }
+                VncSource::Bmc(self.bmc()?)
+            }
         };
         Ok(VncEndpoint {
             source,
@@ -967,6 +1030,7 @@ fn pikvm_options(
         user,
         fingerprint,
         ca_file,
+        insecure: false,
         switch,
     })
 }
@@ -1331,6 +1395,67 @@ mod tests {
         )
         .unwrap();
         assert!(c.console("a").is_err());
+    }
+
+    #[test]
+    fn an_ipmi_console_has_a_web_kvm_with_tls_trust_settings() {
+        let parse = |text: &str| Config::parse(text, Path::new("c.toml")).unwrap();
+        let base = "type = \"ipmi\"\nhost = \"bmc.example.com\"\npassword_command = \"x\"\n";
+        let bmc_of = |extra: &str| {
+            let c = parse(&format!(
+                "[consoles.bmc]\n{base}username = \"ADMIN\"\n{extra}"
+            ));
+            let console = c.console("bmc").unwrap();
+            let kinds: Vec<_> = console.views.iter().map(|v| v.kind).collect();
+            assert_eq!(kinds, [ViewKind::Serial, ViewKind::Vnc]);
+            let Target::Vnc(endpoint) = &console.views[1].target else {
+                panic!("{:?}", console.views[1]);
+            };
+            let VncSource::Bmc(options) = &endpoint.source else {
+                panic!("{:?}", endpoint.source);
+            };
+            options.clone()
+        };
+        let options = bmc_of("");
+        assert_eq!(
+            (options.host.as_str(), options.port, options.user.as_str()),
+            ("bmc.example.com", 443, "ADMIN")
+        );
+        assert_eq!(options.trust, crate::bmc::Trust::FirstUse);
+        assert_eq!(
+            bmc_of("tls_verify = false\n").trust,
+            crate::bmc::Trust::Insecure
+        );
+        assert_eq!(
+            bmc_of(&format!("tls_fingerprint = \"{}\"\n", "ab".repeat(32))).trust,
+            crate::bmc::Trust::Pinned([0xab; 32])
+        );
+
+        // Without a username there is only Serial over LAN, unless the vnc
+        // view is asked for, which then says what is missing.
+        let c = parse(&format!("[consoles.bmc]\n{base}"));
+        assert_eq!(c.console("bmc").unwrap().views.len(), 1);
+        let c = parse(&format!("[consoles.bmc]\n{base}views = [\"vnc\"]\n"));
+        let e = format!("{:#}", c.console("bmc").unwrap_err());
+        assert!(e.contains("username"), "{e}");
+        let c = parse(&format!(
+            "[consoles.bmc]\n{base}username = \"ADMIN\"\ntls_verify = false\ntls_fingerprint = \"{}\"\n",
+            "ab".repeat(32)
+        ));
+        assert!(c.console("bmc").is_err());
+
+        // tls_verify = false also reaches a PiKVM.
+        let c = parse(
+            "[consoles.kvm]\ntype = \"pikvm\"\nurl = \"https://kvm.example.com\"\n\
+             password_command = \"x\"\ntls_verify = false\n",
+        );
+        let Target::Vnc(endpoint) = &c.console("kvm").unwrap().views[0].target else {
+            panic!()
+        };
+        let VncSource::PiKvm(options) = &endpoint.source else {
+            panic!()
+        };
+        assert!(options.insecure);
     }
 
     #[test]

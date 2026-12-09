@@ -709,7 +709,7 @@ impl Row {
 
 fn connection_label(provider: Kind, view: ViewKind) -> &'static str {
     match view {
-        ViewKind::Vnc if provider == Kind::Pikvm => "KVM",
+        ViewKind::Vnc if matches!(provider, Kind::Pikvm | Kind::Ipmi) => "KVM",
         ViewKind::Vnc => "VNC",
         ViewKind::Rdp => "RDP",
         ViewKind::Serial if provider == Kind::Ipmi => "Serial over LAN",
@@ -2579,6 +2579,7 @@ mod tests {
     #[test]
     fn pikvm_graphical_view_is_labeled_kvm() {
         assert_eq!(connection_label(Kind::Pikvm, ViewKind::Vnc), "KVM");
+        assert_eq!(connection_label(Kind::Ipmi, ViewKind::Vnc), "KVM");
         assert_eq!(connection_label(Kind::Oci, ViewKind::Vnc), "VNC");
     }
 

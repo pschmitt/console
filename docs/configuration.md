@@ -245,6 +245,7 @@ See [the RDP provider](providers.md#rdp).
 | `password_file`, `password_command` | Exactly one password source is required |
 | `tls_fingerprint` | SHA-256 fingerprint of the DER leaf certificate, 64 hex digits with optional colons |
 | `ca_file` | Extra PEM CA certificates. Mutually exclusive with `tls_fingerprint` |
+| `tls_verify` | `false` accepts any certificate: still encrypted, no longer authenticated. Not with `tls_fingerprint` or `ca_file` |
 | `switch_output`, `switch_input` | Optional pair of kvmd GPIO channels for selecting a KVM switch port and confirming its selection |
 
 PiKVM also supports `keymap`, `view_only` and `read_only`. Video comes from kvmd.
@@ -319,10 +320,18 @@ select an item when several have the same name.
 | `password_file`, `password_command` | The BMC password | required |
 | `interface` | `lanplus` (IPMI 2.0) or `lan` (IPMI 1.5) | `lanplus` |
 | `cipher_suite` | The RMCP+ cipher suite, 0 to 17 (`ipmitool -C`), for BMCs that refuse the default; `lanplus` only | `ipmitool`'s |
+| `tls_fingerprint` | `vnc` view: pin the BMC's web certificate by its SHA-256 fingerprint | |
+| `tls_verify` | `vnc` view: `false` accepts any certificate (encrypted, not authenticated). Not with `tls_fingerprint` | `true` |
 
-The `serial` view is Serial over LAN. A console of this type has no `ssh`
-view of its own host (`host` is the BMC): set `host` in its `ssh` section
-to give it one.
+The `serial` view is Serial over LAN. The `vnc` view is the BMC's web KVM
+(HTTPS on port 443 of `host`), for the BMCs console knows (see
+[the IPMI provider](providers.md#ipmi)); it needs `username`, and is one of
+the default views only when `username` is set. The web certificate is
+remembered on first use in `$XDG_STATE_HOME/console/known_bmcs`
+(`~/.local/state/console/known_bmcs`), one `HOST:443 FINGERPRINT` line per
+BMC, and a different one later is refused: delete the line when a BMC really
+got a new certificate. A console of this type has no `ssh` view of its own
+host (`host` is the BMC): set `host` in its `ssh` section to give it one.
 
 ### SSH
 

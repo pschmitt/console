@@ -104,4 +104,6 @@ For RDP, supply a password source such as `--password-command', or set
 [GPL-3.0-only](LICENSE). The RFB client and the Kitty renderer are adapted
 from [desktui](https://github.com/mishushakov/desktui) and
 [vnc-rs](https://github.com/HsuJv/vnc-rs) and keep their MIT (and
-Apache-2.0) notices next to their sources.
+Apache-2.0) notices next to their sources. The AST2100 video decoder of the
+BMC web KVM is ported from [smkvm](https://github.com/glennswest/smkvm)
+(MIT, notice in `crates/console-core/src/bmc/`).

@@ -85,7 +85,8 @@ Serial consoles, console logs and commands run in the current terminal.
 - **IPMI**: `ipmitool sol activate`, after closing a session left open.
   Inside the TUI, `Ctrl+]` or `Esc` twice returns to the picker, `F6`
   switches views, and `F5` reconnects; on its own, `~.` disconnects.
-  It cannot be opened read-only.
+  It cannot be opened read-only. Its `vnc` view (KVM in the picker) is the
+  BMC's web KVM in the graphical viewer, for Supermicro BMCs.
 - **Command**: runs with `sh -c` until it exits. It cannot be opened read-only because the command controls the terminal.
 
 From the picker, `Ctrl+C` or `Esc` during OCI setup returns immediately.

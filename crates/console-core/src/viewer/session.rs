@@ -432,6 +432,23 @@ async fn run(endpoint: VncEndpoint, shared: &Shared, mut rx: mpsc::Receiver<Inpu
                     }
                 }
             }
+            VncSource::Bmc(opts) => {
+                let password = password
+                    .as_ref()
+                    .map(|p| zeroize::Zeroizing::new(p.as_str().to_string()))
+                    .ok_or_else(|| "a BMC needs a password_file or password_command".to_string())?;
+                let (steps, mut step) = mpsc::unbounded_channel::<String>();
+                let kvm = crate::bmc::connect(opts, password, |s| {
+                    let _ = steps.send(s.to_string());
+                });
+                tokio::pin!(kvm);
+                loop {
+                    tokio::select! {
+                        r = &mut kvm => break r.map(Live::Bmc).map_err(|e| e.to_string()),
+                        Some(s) = step.recv() => shared.push(shared.status(s)).await,
+                    }
+                }
+            }
             VncSource::OpenStack(console) => {
                 // A fresh token every time; the client and the WebSocket
                 // handshake are cancelled by dropping this future.
@@ -495,6 +512,7 @@ async fn run(endpoint: VncEndpoint, shared: &Shared, mut rx: mpsc::Receiver<Inpu
 enum Live {
     Vnc(crate::vnc::backend::VncBackend),
     PiKvm(crate::pikvm::PiKvm),
+    Bmc(crate::bmc::Bmc),
     Rdp(crate::rdp::Rdp),
 }
 
@@ -503,6 +521,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.recv().await,
             Live::PiKvm(b) => b.recv().await,
+            Live::Bmc(b) => b.recv().await,
             Live::Rdp(b) => b.recv().await,
         }
     }
@@ -511,6 +530,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.send(input).await,
             Live::PiKvm(b) => b.send(input).await,
+            Live::Bmc(b) => b.send(input).await,
             Live::Rdp(b) => b.send(input).await,
         }
     }
@@ -519,6 +539,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.resolution().await,
             Live::PiKvm(b) => b.resolution().await,
+            Live::Bmc(b) => b.resolution().await,
             Live::Rdp(b) => b.resolution().await,
         }
     }
@@ -527,6 +548,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.name().await,
             Live::PiKvm(b) => b.name().await,
+            Live::Bmc(b) => b.name().await,
             Live::Rdp(b) => b.name().await,
         }
     }
@@ -535,6 +557,7 @@ impl Backend for Live {
         match self {
             Live::Vnc(b) => b.close().await,
             Live::PiKvm(b) => b.close().await,
+            Live::Bmc(b) => b.close().await,
             Live::Rdp(b) => b.close().await,
         }
     }
