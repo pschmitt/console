@@ -527,17 +527,7 @@ pub fn parse_target(raw: &ConsoleUrl, allow_insecure: bool) -> Result<Target, Er
 /// -c url SERVER` on a blocking thread. Dropping the future kills the client.
 pub async fn fetch_url(opts: &Options, kind: Kind) -> Result<ConsoleUrl, Error> {
     opts.validate()?;
-    let mut cmd = Command::new(
-        opts.openstack_bin
-            .as_deref()
-            .unwrap_or(Path::new("openstack")),
-    );
-    if let Some(cloud) = &opts.cloud {
-        cmd.arg("--os-cloud").arg(cloud);
-    }
-    if let Some(project) = &opts.project_id {
-        cmd.arg("--os-project-id").arg(project);
-    }
+    let mut cmd = client(opts);
     cmd.args([
         "console",
         "url",
@@ -549,12 +539,6 @@ pub async fn fetch_url(opts: &Options, kind: Kind) -> Result<ConsoleUrl, Error> 
         "url",
     ])
     .arg(&opts.server);
-    if let Some(file) = &opts.clouds_file {
-        cmd.env("OS_CLIENT_CONFIG_FILE", file);
-    }
-    if let Some(run_as) = &opts.run_as {
-        drop_privileges(&mut cmd, run_as);
-    }
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(cancel.clone());
     let timeout = opts.cli_timeout;
@@ -576,6 +560,22 @@ pub async fn fetch_url(opts: &Options, kind: Kind) -> Result<ConsoleUrl, Error> 
 /// console: what the kernel and the boot print, polled.
 pub async fn fetch_log(opts: &Options, lines: u16) -> Result<String, Error> {
     opts.validate()?;
+    let mut cmd = client(opts);
+    cmd.args(["console", "log", "show", "--lines"])
+        .arg(lines.to_string())
+        .arg(&opts.server);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(cancel.clone());
+    let timeout = opts.cli_timeout;
+    let out = tokio::task::spawn_blocking(move || run_cli(cmd, timeout, &cancel, MAX_CLI_OUTPUT))
+        .await
+        .map_err(|_| Error::Cancelled)??;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// The `openstack` client with the cloud, project, `clouds.yaml` and user
+/// of OPTS.
+fn client(opts: &Options) -> Command {
     let mut cmd = Command::new(
         opts.openstack_bin
             .as_deref()
@@ -587,22 +587,34 @@ pub async fn fetch_log(opts: &Options, lines: u16) -> Result<String, Error> {
     if let Some(project) = &opts.project_id {
         cmd.arg("--os-project-id").arg(project);
     }
-    cmd.args(["console", "log", "show", "--lines"])
-        .arg(lines.to_string())
-        .arg(&opts.server);
     if let Some(file) = &opts.clouds_file {
         cmd.env("OS_CLIENT_CONFIG_FILE", file);
     }
     if let Some(run_as) = &opts.run_as {
         drop_privileges(&mut cmd, run_as);
     }
-    let cancel = Arc::new(AtomicBool::new(false));
-    let _guard = CancelOnDrop(cancel.clone());
-    let timeout = opts.cli_timeout;
-    let out = tokio::task::spawn_blocking(move || run_cli(cmd, timeout, &cancel, MAX_CLI_OUTPUT))
-        .await
-        .map_err(|_| Error::Cancelled)??;
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    cmd
+}
+
+/// Start the server, stop it, or read its status (`ACTIVE`, `SHUTOFF`, ...)
+/// with `openstack server start|stop|show`. Blocks.
+pub fn power(opts: &Options, action: crate::power::Action) -> Result<Option<String>, Error> {
+    use crate::power::Action;
+    opts.validate()?;
+    let mut cmd = client(opts);
+    match action {
+        Action::On => cmd.args(["server", "start"]),
+        Action::Off => cmd.args(["server", "stop"]),
+        Action::Status => cmd.args(["server", "show", "-f", "value", "-c", "status"]),
+    };
+    cmd.arg(&opts.server);
+    let out = run_cli(
+        cmd,
+        opts.cli_timeout,
+        &AtomicBool::new(false),
+        MAX_CLI_OUTPUT,
+    )?;
+    Ok((action == Action::Status).then(|| String::from_utf8_lossy(&out).into_owned()))
 }
 
 /// The lines of NEXT that come after what PREV already showed: the console log
@@ -1326,6 +1338,32 @@ mod tests {
                 .trim()
                 .to_string()
         }
+    }
+
+    #[test]
+    fn power_runs_server_start_stop_and_show() {
+        use crate::power::Action;
+        let cli = FakeCli::new("echo SHUTOFF");
+        let failing = FakeCli::new("echo 'No server with a name or ID of web-1' >&2; exit 1");
+        let mut opts = cli.opts("web-1");
+        opts.cloud = Some("prod".into());
+        let _guard = script_lock();
+        assert_eq!(power(&opts, Action::On).unwrap(), None);
+        assert_eq!(
+            cli.args(),
+            ["--os-cloud", "prod", "server", "start", "web-1"]
+        );
+        assert_eq!(power(&opts, Action::Off).unwrap(), None);
+        assert_eq!(cli.args()[2..], ["server", "stop", "web-1"]);
+        assert_eq!(
+            power(&opts, Action::Status).unwrap().as_deref(),
+            Some("SHUTOFF\n")
+        );
+        assert_eq!(
+            cli.args()[2..],
+            ["server", "show", "-f", "value", "-c", "status", "web-1"]
+        );
+        assert!(power(&failing.opts("web-1"), Action::On).is_err());
     }
 
     fn fetch(opts: &Options, kind: Kind) -> Result<ConsoleUrl, Error> {

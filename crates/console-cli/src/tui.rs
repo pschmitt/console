@@ -458,10 +458,41 @@ struct Cleanup {
     name: String,
     /// The extra command, or `None` for the stop command.
     command: Option<String>,
-    child: std::process::Child,
+    job: Job,
+}
+
+/// What runs a background command: a process (`sh -c`), or a thread for a
+/// built-in power command, which answers with a status for the status line.
+enum Job {
+    Child(std::process::Child),
+    /// Empty once joined.
+    Thread(Option<thread::JoinHandle<Result<Option<String>>>>),
 }
 
 impl Cleanup {
+    /// The outcome, once the command has ended.
+    fn poll(&mut self) -> Option<Result<Option<String>>> {
+        let field = self.command.as_deref().unwrap_or("stop_command");
+        match &mut self.job {
+            Job::Child(child) => match child.try_wait() {
+                Ok(None) => None,
+                Ok(Some(status)) => Some(crate::run::hook_result(field, status).map(|()| None)),
+                Err(error) => Some(Err(anyhow::anyhow!("{field}: {error}"))),
+            },
+            Job::Thread(slot) => {
+                if !slot.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+                    return None;
+                }
+                let handle = slot.take()?;
+                Some(
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("{field} failed"))),
+                )
+            }
+        }
+    }
+
     /// What the status line says while it runs.
     fn label(&self) -> String {
         match &self.command {
@@ -613,6 +644,7 @@ fn connection_label(provider: Kind, view: ViewKind) -> &'static str {
         ViewKind::Vnc if provider == Kind::Pikvm => "KVM",
         ViewKind::Vnc => "VNC",
         ViewKind::Rdp => "RDP",
+        ViewKind::Serial if provider == Kind::Ipmi => "Serial over LAN",
         ViewKind::Serial => "Serial",
         ViewKind::Log => "Console log",
         ViewKind::Auto => "Serial or log",
@@ -1595,6 +1627,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Oci => "OCI",
         Kind::Command => "Command",
         Kind::Ssh => "SSH",
+        Kind::Ipmi => "IPMI",
     }
 }
 
@@ -1937,22 +1970,20 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let cleanups: RefCell<Vec<Cleanup>> = RefCell::new(Vec::new());
     'picker: loop {
         cleanups.borrow_mut().retain_mut(|cleanup| {
-            let field = cleanup.command.as_deref().unwrap_or("stop_command");
-            match cleanup.child.try_wait() {
-                Ok(None) => true,
-                Ok(Some(status)) => {
-                    if let Err(error) = crate::run::hook_result(field, status) {
-                        picker.status = format!("{}: {error:#}", cleanup.name);
-                    } else if cleanup.command.is_some() {
-                        picker.status = format!("{}: {field} done", cleanup.name);
-                    }
-                    false
+            let Some(outcome) = cleanup.poll() else {
+                return true;
+            };
+            match (outcome, &cleanup.command) {
+                (Err(error), _) => picker.status = format!("{}: {error:#}", cleanup.name),
+                (Ok(Some(answer)), Some(command)) => {
+                    picker.status = format!("{}: {command}: {answer}", cleanup.name);
                 }
-                Err(error) => {
-                    picker.status = format!("{}: {field}: {error}", cleanup.name);
-                    false
+                (Ok(_), Some(command)) => {
+                    picker.status = format!("{}: {command} done", cleanup.name);
                 }
+                (Ok(_), None) => {}
             }
+            false
         });
         picker.background = cleanups.borrow().iter().map(Cleanup::label).collect();
         if let Some(problems) = hosts.poll() {
@@ -2172,7 +2203,7 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     cleanups.borrow_mut().push(Cleanup {
                         name: console.name.clone(),
                         command: None,
-                        child: crate::run::spawn_hook(field, command)?,
+                        job: Job::Child(crate::run::spawn_hook(field, command)?),
                     });
                     return Ok(());
                 }
@@ -2241,17 +2272,25 @@ fn run_extra_command(
         );
         return;
     }
-    match crate::run::spawn_extra(&console.name, command) {
-        Ok(child) => {
-            picker.status.clear();
-            cleanups.borrow_mut().push(Cleanup {
-                name: console.name.clone(),
-                command: Some(command.name.clone()),
-                child,
-            });
+    let job = match &command.power {
+        Some(power) => {
+            let power = power.clone();
+            Job::Thread(Some(thread::spawn(move || power.run())))
         }
-        Err(error) => picker.status = format!("{}: {error:#}", console.name),
-    }
+        None => match crate::run::spawn_extra(&console.name, command) {
+            Ok(child) => Job::Child(child),
+            Err(error) => {
+                picker.status = format!("{}: {error:#}", console.name);
+                return;
+            }
+        },
+    };
+    picker.status.clear();
+    cleanups.borrow_mut().push(Cleanup {
+        name: console.name.clone(),
+        command: Some(command.name.clone()),
+        job,
+    });
 }
 
 /// The extra commands of CONSOLE in a dialog over the picker: the one to

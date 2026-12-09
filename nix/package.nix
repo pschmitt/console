@@ -6,6 +6,7 @@
   installShellFiles,
   makeWrapper,
   openssh,
+  ipmitool,
 }:
 let
   cargoToml = lib.importTOML ../Cargo.toml;
@@ -45,8 +46,14 @@ craneLib.buildPackage (
     nativeCheckInputs = [ openssh ];
 
     postInstall = ''
-      # The OCI consoles run ssh; the user's own comes first.
-      wrapProgram $out/bin/console --suffix PATH : ${lib.makeBinPath [ openssh ]}
+      # The OCI consoles run ssh, the IPMI ones ipmitool; the user's own
+      # come first.
+      wrapProgram $out/bin/console --suffix PATH : ${
+        lib.makeBinPath [
+          openssh
+          ipmitool
+        ]
+      }
     ''
     + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
       for shell in bash zsh fish; do

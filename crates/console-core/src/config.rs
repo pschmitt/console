@@ -65,10 +65,12 @@ pub enum Kind {
     Command,
     /// An SSH session.
     Ssh,
+    /// A BMC: Serial over LAN and power control through `ipmitool`.
+    Ipmi,
 }
 
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Vnc,
         Self::Rdp,
         Self::Pikvm,
@@ -76,6 +78,7 @@ impl Kind {
         Self::Oci,
         Self::Command,
         Self::Ssh,
+        Self::Ipmi,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -87,6 +90,7 @@ impl Kind {
             Self::Oci => "oci",
             Self::Command => "command",
             Self::Ssh => "ssh",
+            Self::Ipmi => "ipmi",
         }
     }
 
@@ -96,7 +100,7 @@ impl Kind {
             Self::Rdp => &[ViewKind::Rdp],
             Self::Openstack => &[ViewKind::Auto, ViewKind::Vnc],
             Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
-            Self::Command => &[ViewKind::Serial],
+            Self::Command | Self::Ipmi => &[ViewKind::Serial],
             Self::Ssh => &[ViewKind::Ssh],
         }
     }
@@ -115,7 +119,7 @@ impl Kind {
                 ViewKind::Ssh,
             ],
             Self::Oci => &[ViewKind::Serial, ViewKind::Vnc, ViewKind::Ssh],
-            Self::Command => &[ViewKind::Serial, ViewKind::Ssh],
+            Self::Command | Self::Ipmi => &[ViewKind::Serial, ViewKind::Ssh],
             Self::Ssh => &[ViewKind::Ssh],
         }
     }
@@ -133,8 +137,9 @@ impl std::str::FromStr for Kind {
             "oci" => Self::Oci,
             "command" => Self::Command,
             "ssh" => Self::Ssh,
+            "ipmi" => Self::Ipmi,
             _ => bail!(
-                "unknown console type \"{s}\": use vnc, rdp, pikvm, openstack, oci, command or ssh"
+                "unknown console type \"{s}\": use vnc, rdp, pikvm, openstack, oci, command, ssh or ipmi"
             ),
         })
     }
@@ -224,6 +229,8 @@ pub struct Entry {
     /// More commands the picker offers for the console (power it on or
     /// off, for example).
     pub extra_commands: Option<Vec<ExtraCommand>>,
+    /// Offer the built-in power commands (OpenStack, OCI, IPMI).
+    pub power_commands: Option<bool>,
 
     // Direct VNC and RDP.
     pub host: Option<String>,
@@ -274,6 +281,10 @@ pub struct Entry {
     // Command.
     pub command: Option<String>,
 
+    // IPMI.
+    /// `lanplus` (IPMI 2.0, the default) or `lan`.
+    pub interface: Option<String>,
+
     /// The SSH session to the host: its `ssh` view.
     pub ssh: Option<crate::ssh::Settings>,
 
@@ -294,16 +305,17 @@ macro_rules! entry_fields {
             wait_for: None,
             wait_timeout: None,
             extra_commands: None,
-            host: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh]),
-            port: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh]),
+            power_commands: Some(&[Kind::Openstack, Kind::Oci, Kind::Ipmi]),
+            host: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh, Kind::Ipmi]),
+            port: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh, Kind::Ipmi]),
             allow_remote: Some(&[Kind::Vnc]),
             url: Some(&[Kind::Pikvm]),
             tls_fingerprint: Some(&[Kind::Pikvm, Kind::Rdp]),
             switch_output: Some(&[Kind::Pikvm]),
             switch_input: Some(&[Kind::Pikvm]),
-            username: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ssh]),
-            password_file: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
-            password_command: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            username: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ssh, Kind::Ipmi]),
+            password_file: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ipmi]),
+            password_command: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ipmi]),
             view_only: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             quality: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
             compression: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
@@ -328,6 +340,7 @@ macro_rules! entry_fields {
             keep: Some(&[Kind::Oci]),
             close_others: Some(&[Kind::Oci]),
             command: Some(&[Kind::Command]),
+            interface: Some(&[Kind::Ipmi]),
         }
     };
 }
@@ -426,9 +439,9 @@ impl Entry {
     /// Check the entry and turn it into the console it describes. NAME
     /// stands in for the server or instance when the entry does not name it.
     pub fn resolve(&self, name: &str, defaults: &Entry) -> Result<Console> {
-        let kind = self
-            .kind
-            .context("\"type\" is missing (vnc, rdp, pikvm, openstack, oci, command or ssh)")?;
+        let kind = self.kind.context(
+            "\"type\" is missing (vnc, rdp, pikvm, openstack, oci, command, ssh or ipmi)",
+        )?;
         let foreign = self.foreign_fields(kind);
         if !foreign.is_empty() {
             bail!(
@@ -462,7 +475,18 @@ impl Entry {
             None if e.wait_timeout.is_some() => bail!("wait_timeout needs wait_for"),
             None => None,
         };
-        let extra_commands = check_extra_commands(e.extra_commands.clone().unwrap_or_default())?;
+        let mut extra_commands =
+            check_extra_commands(e.extra_commands.clone().unwrap_or_default())?;
+        if e.power_commands != Some(false)
+            && let Some(machine) = e.machine(kind, name)?
+        {
+            // A command of the console's own of the same name wins.
+            for builtin in crate::power::commands(&machine) {
+                if !extra_commands.iter().any(|c| c.name == builtin.name) {
+                    extra_commands.push(builtin);
+                }
+            }
+        }
         let read_only = e.read_only.unwrap_or(false);
         let views = match &e.views {
             Some(v) if v.is_empty() => bail!("views must not be empty"),
@@ -505,6 +529,7 @@ impl Entry {
                     }
                     Target::Command(command)
                 }
+                (Kind::Ipmi, _) => Target::Ipmi(e.ipmi()?),
                 (Kind::Ssh, _) => unreachable!("an ssh console has only the ssh view"),
             };
             out.push(View { kind: view, target });
@@ -519,6 +544,50 @@ impl Entry {
             wait_for,
             extra_commands,
             views: out,
+        })
+    }
+
+    /// The machine the power commands of a console of KIND control.
+    fn machine(&self, kind: Kind, name: &str) -> Result<Option<crate::power::Machine>> {
+        use crate::power::Machine;
+        Ok(match kind {
+            Kind::Openstack => Some(Machine::OpenStack(self.openstack(name)?)),
+            Kind::Oci => Some(Machine::Oci(self.oci(name)?.options().oci)),
+            Kind::Ipmi => Some(Machine::Ipmi(self.ipmi()?)),
+            _ => None,
+        })
+    }
+
+    fn ipmi(&self) -> Result<crate::ipmi::Ipmi> {
+        let host = self.host.clone().context("host (the BMC) is missing")?;
+        if !endpoint::valid_host(&host) {
+            bail!("host must be a host name or an IP address, not a URL");
+        }
+        let port = match self.port {
+            None => crate::ipmi::PORT,
+            Some(n) => u16::try_from(n)
+                .ok()
+                .filter(|n| *n != 0)
+                .context("port must be between 1 and 65535")?,
+        };
+        if let Some(user) = &self.username
+            && (user.is_empty() || user.starts_with('-') || user.chars().any(char::is_control))
+        {
+            bail!("username must be a plain name");
+        }
+        let password = self
+            .secret()?
+            .context("an ipmi console needs password_file or password_command")?;
+        let interface = self
+            .interface
+            .as_deref()
+            .map_or(Ok(crate::ipmi::Interface::Lanplus), str::parse)?;
+        Ok(crate::ipmi::Ipmi {
+            host,
+            port,
+            username: self.username.clone(),
+            password,
+            interface,
         })
     }
 
@@ -588,7 +657,8 @@ impl Entry {
                     .and_then(|u| u.host_str().map(str::to_string)),
                 None,
             ),
-            Kind::Command => (None, None),
+            // The host of an IPMI console is its BMC, not the machine.
+            Kind::Command | Kind::Ipmi => (None, None),
         };
         SshTarget::new(
             name,
@@ -683,6 +753,7 @@ impl Entry {
             }
             Kind::Command => bail!("a command console has no graphical view"),
             Kind::Ssh => bail!("an ssh console has no graphical view"),
+            Kind::Ipmi => bail!("an ipmi console has no graphical view"),
         };
         Ok(VncEndpoint {
             source,
@@ -849,6 +920,8 @@ pub enum Target {
     OciSerial(crate::oci::Options),
     /// A command that runs on the terminal (`sh -c`).
     Command(String),
+    /// Serial over LAN of a BMC (`ipmitool sol activate`).
+    Ipmi(crate::ipmi::Ipmi),
     /// An SSH session.
     Ssh(Box<crate::ssh::SshTarget>),
 }
@@ -940,6 +1013,9 @@ pub struct ExtraCommand {
     /// Runs the command from the picker without the palette (`alt-o`,
     /// `alt-p`, `P`).
     pub key: Option<String>,
+    /// A built-in power command, run in place of `command`.
+    #[serde(skip)]
+    pub power: Option<crate::power::Power>,
 }
 
 /// A resolved, checked console.
@@ -1144,6 +1220,60 @@ mod tests {
         )
         .unwrap();
         assert!(c.console("a").is_err());
+    }
+
+    #[test]
+    fn an_ipmi_console_has_serial_over_lan_and_power_commands() {
+        let parse = |text: &str| Config::parse(text, Path::new("c.toml")).unwrap();
+        let c = parse(
+            "[consoles.bmc]\ntype = \"ipmi\"\nhost = \"bmc.example.com\"\nusername = \"ADMIN\"\n\
+             password_command = \"rbw get bmc\"\n\
+             extra_commands = [{ name = \"Power off\", command = \"my-off\", key = \"alt-x\" }]\n",
+        );
+        let bmc = c.console("bmc").unwrap();
+        let Target::Ipmi(ipmi) = &bmc.views[0].target else {
+            panic!("{:?}", bmc.views[0]);
+        };
+        assert_eq!(
+            (ipmi.port, ipmi.interface),
+            (crate::ipmi::PORT, crate::ipmi::Interface::Lanplus)
+        );
+        let names: Vec<_> = bmc
+            .extra_commands
+            .iter()
+            .map(|x| (x.name.as_str(), x.power.as_ref().map(|p| p.action)))
+            .collect();
+        use crate::power::Action;
+        // The console's own "Power off" replaces the built-in one.
+        assert_eq!(
+            names,
+            [
+                ("Power off", None),
+                ("Power on", Some(Action::On)),
+                ("Power status", Some(Action::Status)),
+            ]
+        );
+
+        let quiet = parse(
+            "[consoles.web]\ntype = \"openstack\"\npower_commands = false\n\
+             [consoles.db]\ntype = \"oci\"\n",
+        );
+        assert!(quiet.console("web").unwrap().extra_commands.is_empty());
+        assert_eq!(quiet.console("db").unwrap().extra_commands.len(), 3);
+
+        for bad in [
+            "type = \"ipmi\"\npassword_command = \"x\"",
+            "type = \"ipmi\"\nhost = \"bmc\"",
+            "type = \"ipmi\"\nhost = \"bmc\"\npassword_command = \"x\"\ninterface = \"serial\"",
+            "type = \"vnc\"\npower_commands = true",
+        ] {
+            assert!(
+                parse(&format!("[consoles.x]\n{bad}\n"))
+                    .console("x")
+                    .is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

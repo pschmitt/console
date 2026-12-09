@@ -17,9 +17,11 @@
 pub mod config;
 pub mod discovery;
 pub mod endpoint;
+pub mod ipmi;
 pub mod oci;
 pub mod openstack;
 pub mod pikvm;
+pub mod power;
 pub mod progress;
 pub mod search;
 pub mod serial;

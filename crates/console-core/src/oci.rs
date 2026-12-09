@@ -591,6 +591,39 @@ pub(crate) fn addresses(
     })
 }
 
+/// Start the instance OPTS names, stop it (`SOFTSTOP`: an ACPI shutdown),
+/// or read its lifecycle state (`RUNNING`, `STOPPED`, ...). Blocks.
+pub fn power(opts: &Options, action: crate::power::Action) -> Result<Option<String>> {
+    use crate::power::Action;
+    let cli = OciCli::new(opts);
+    let target = cli.resolve_instance(opts)?;
+    let id = format!("--instance-id={}", target.id);
+    let (what, args) = match action {
+        Action::On => (
+            "starting the instance",
+            vec!["compute", "instance", "action", &id, "--action=START"],
+        ),
+        Action::Off => (
+            "stopping the instance",
+            vec!["compute", "instance", "action", &id, "--action=SOFTSTOP"],
+        ),
+        Action::Status => (
+            "reading the instance state",
+            vec![
+                "compute",
+                "instance",
+                "get",
+                &id,
+                "--query",
+                "data.\"lifecycle-state\"",
+                "--raw-output",
+            ],
+        ),
+    };
+    let out = capture(cli.command(args), GET_TIMEOUT, cli.poll).map_err(|e| explain(what, e))?;
+    Ok((action == Action::Status).then(|| String::from_utf8_lossy(&out).into_owned()))
+}
+
 /// `$XDG_CONFIG_HOME/oci`, else `~/.config/oci`.
 fn default_config_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")

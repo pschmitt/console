@@ -97,11 +97,20 @@ the session.
 
 ## `command`
 
-Any command that gives a console on a terminal: `ipmitool sol activate`,
-`virsh console`, `picocom /dev/ttyUSB0 -b 115200`, `ssh -t jump screen -x`.
+Any command that gives a console on a terminal: `virsh console`, `picocom /dev/ttyUSB0 -b 115200`, `ssh -t jump screen -x`.
 It runs with `sh -c` and inherits the terminal.
 
 Needs: whatever the command needs.
+
+## `ipmi`
+
+A BMC, through `ipmitool`: Serial over LAN as the `serial` view
+(`ipmitool sol activate`, after `sol deactivate` closes a session another
+client left open), and power on, off and status as built-in extra commands
+(`ipmitool chassis power`). The password reaches `ipmitool` in
+`IPMI_PASSWORD` (`-E`). `ipmitool`'s own escape (`~.`) ends the session too.
+
+Needs: `ipmitool` (the Nix package brings it).
 
 ## `ssh`
 

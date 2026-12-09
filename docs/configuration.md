@@ -34,13 +34,15 @@ port = 5901
 password_command = "rbw get lab-vnc"
 
 [consoles.bmc-3]
-type = "command"
-command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
+type = "ipmi"
+host = "bmc-3.example.com"
+username = "admin"
+password_command = "rbw get bmc-3"
 ```
 
 - `[consoles.NAME]` is one console. A name is letters, digits and
   `. _ - @ +`, and does not start with `-`.
-- `type` is required: `vnc`, `rdp`, `pikvm`, `openstack`, `oci`, `command` or `ssh`. See
+- `type` is required: `vnc`, `rdp`, `pikvm`, `openstack`, `oci`, `command`, `ssh` or `ipmi`. See
   [providers.md](providers.md).
 - `[defaults]` takes every setting except `type`. A default applies to each
   console that does not set it and whose type takes it (`cloud` above does
@@ -62,6 +64,7 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 | `wait_for` | After `start_command`, wait until this accepts TCP connections: `host:port` or a URL (`https://kvm.example.com`) | |
 | `wait_timeout` | Seconds to wait for `wait_for` | `120` |
 | `extra_commands` | More commands the picker offers for the console (see [Extra commands](#extra-commands)) | |
+| `power_commands` | `openstack`, `oci` and `ipmi`: offer the built-in power commands (see [Extra commands](#extra-commands)) | `true` |
 | `ssh` | An SSH session to the host, as its `ssh` view (see [SSH](#ssh)) | |
 
 The views of each type:
@@ -142,6 +145,16 @@ to the console's name (handy for `extra_commands` in `[defaults]`, which a
 console's own list replaces). The picker's status line shows them while they
 run and reports how they ended. They do not run under `console tui
 --read-only`.
+
+`openstack`, `oci` and `ipmi` consoles also get built-in **Power on**,
+**Power off** and **Power status** commands. Power off is graceful
+(`openstack server stop`, OCI `SOFTSTOP`, `ipmitool chassis power soft`);
+Power status shows the answer in the status line (`SHUTOFF`, `RUNNING`,
+`Chassis Power is on`). A command of the console's own with the same name
+replaces a built-in one (to give it a key, or to switch off hard), and
+`power_commands = false` leaves them out. They run with the console's
+credentials, like its views; the IPMI password goes to `ipmitool` in its
+environment, never on its command line.
 
 A `key` is written like the ones under `[tui.keys]`. It must not be one the
 picker uses itself (an action's key, Tab, Backspace, a bare `←` or `→`); a
@@ -272,6 +285,20 @@ select an item when several have the same name.
 | Setting | | |
 | --- | --- | --- |
 | `command` | Run with `sh -c` on the terminal | required |
+
+### `ipmi`
+
+| Setting | | Default |
+| --- | --- | --- |
+| `host` | The BMC | required |
+| `port` | Its RMCP port | `623` |
+| `username` | The BMC user | `ipmitool`'s |
+| `password_file`, `password_command` | The BMC password | required |
+| `interface` | `lanplus` (IPMI 2.0) or `lan` (IPMI 1.5) | `lanplus` |
+
+The `serial` view is Serial over LAN. A console of this type has no `ssh`
+view of its own host (`host` is the BMC): set `host` in its `ssh` section
+to give it one.
 
 ### SSH
 

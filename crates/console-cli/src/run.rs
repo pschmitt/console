@@ -128,6 +128,16 @@ pub fn external(console: &Console, view: &View) -> Result<i32> {
             console_core::terminal::run_command(command)
                 .with_context(|| format!("{}: console command", console.name))
         }
+        Target::Ipmi(ipmi) => {
+            if console.read_only {
+                bail!(
+                    "{}: Serial over LAN cannot be opened read-only",
+                    console.name
+                );
+            }
+            console_core::terminal::run_process(ipmi.sol()?)
+                .with_context(|| format!("{}: ipmitool", console.name))
+        }
         Target::Ssh(ssh) => {
             if console.read_only {
                 bail!(
