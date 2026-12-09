@@ -123,6 +123,8 @@ fn show_on(
             oci_serial(screen, console, view, &keys)?
         } else if let Target::Ssh(target) = &view.target {
             ssh_session(screen, console, target, &keys)?
+        } else if let Target::Ipmi(ipmi) = &view.target {
+            ipmi_session(screen, console, ipmi, more, &keys)?
         } else if view.target.graphical() {
             viewer_loop(screen, console, view, more, &keys, fullscreen)?
         } else {
@@ -624,6 +626,33 @@ fn ssh_session(
     Ok(exit)
 }
 
+/// Serial over LAN in a pane of the screen, like an SSH session: Esc Esc
+/// (or the detach key) goes back, where `ipmitool` only knows `~.`.
+fn ipmi_session(
+    screen: &mut Screen,
+    console: &Console,
+    ipmi: &console_core::ipmi::Ipmi,
+    more: bool,
+    keys: &Keys,
+) -> Result<Exit> {
+    if console.read_only {
+        anyhow::bail!(
+            "{}: Serial over LAN cannot be opened read-only",
+            console.name
+        );
+    }
+    let command = ipmi.sol()?;
+    let (exit, _status) = serial::show(
+        screen,
+        &console.name,
+        "Serial over LAN",
+        command,
+        more,
+        keys,
+    )?;
+    Ok(exit)
+}
+
 struct BracketedPaste(bool);
 
 impl BracketedPaste {
@@ -861,8 +890,10 @@ impl Picker {
                         .is_ok_and(|c| c.kind.as_str().contains(&needle))
                     || r.console.as_ref().is_ok_and(|c| {
                         c.description
-                            .as_deref()
-                            .is_some_and(|d| d.to_lowercase().contains(&needle))
+                            .iter()
+                            .chain(&c.group)
+                            .chain(c.metadata.iter().map(|(_, value)| value))
+                            .any(|text| text.to_lowercase().contains(&needle))
                     })
                     || self.info.get(&r.name).is_some_and(|info| {
                         info.details
@@ -1146,8 +1177,9 @@ impl Picker {
             Err(_) => (2, 0, String::new()),
             Ok(c) => {
                 let kind = Kind::ALL.iter().position(|k| *k == c.kind).unwrap_or(0);
-                match self.info.get(&self.rows[i].name) {
-                    Some(info) if !info.source.is_empty() => (1, kind, info.source.clone()),
+                match (&c.group, self.info.get(&self.rows[i].name)) {
+                    (Some(group), _) => (0, kind, group.clone()),
+                    (None, Some(info)) if !info.source.is_empty() => (1, kind, info.source.clone()),
                     _ => (0, kind, String::new()),
                 }
             }
@@ -1582,10 +1614,12 @@ impl Picker {
             })
             .collect::<Vec<_>>();
         f.render_widget(Paragraph::new(lines), views);
-        if let Some(info) = info
-            && rest.height >= 3
-        {
-            f.render_widget(Paragraph::new(server_lines(info, rest.width)), rest);
+        let mut more = metadata_lines(c, rest.width);
+        if let Some(info) = info {
+            more.extend(server_lines(info, rest.width));
+        }
+        if !more.is_empty() && rest.height >= 3 {
+            f.render_widget(Paragraph::new(more), rest);
         }
     }
 }
@@ -1707,6 +1741,40 @@ fn state_style(state: &str) -> (&'static str, Color) {
         "ERROR" | "FAILED" | "TERMINATED" | "TERMINATING" | "DELETED" => ("●", PICKER_FAILED),
         _ => ("◐", PICKER_GOLD),
     }
+}
+
+/// The "Metadata" part of the details pane: the console's group and
+/// metadata from the configuration.
+fn metadata_lines(console: &Console, width: u16) -> Vec<Line<'_>> {
+    let rows = console
+        .group
+        .iter()
+        .map(|group| ("Group", group.as_str()))
+        .chain(
+            console
+                .metadata
+                .iter()
+                .map(|(label, value)| (label.as_str(), value.as_str())),
+        )
+        .collect::<Vec<_>>();
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let label_width = rows
+        .iter()
+        .map(|(label, _)| label.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(8, 16);
+    [Line::default(), rule_line("Metadata", width, Vec::new())]
+        .into_iter()
+        .chain(rows.into_iter().map(|(label, value)| {
+            Line::from(vec![
+                Span::raw(format!(" {label:label_width$} ")).fg(PICKER_MUTED),
+                Span::raw(value),
+            ])
+        }))
+        .collect()
 }
 
 /// The "Server" part of the details pane.
@@ -2274,6 +2342,8 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                         oci_serial(screen, &console, &view, &keys)?
                     } else if let Target::Ssh(target) = &view.target {
                         ssh_session(screen, &console, target, &keys)?
+                    } else if let Target::Ipmi(ipmi) = &view.target {
+                        ipmi_session(screen, &console, ipmi, more, &keys)?
                     } else if view.target.graphical() {
                         viewer_loop(screen, &console, &view, more, &keys, fullscreen)?
                     } else {
@@ -2623,6 +2693,65 @@ extra_commands = [{ name = "x", command = "true", key = "hyper-x" }]
         assert_eq!(picker.extra_command_for(shift_o), None);
         picker.filtering = false;
         assert_eq!(picker.extra_command_for(shift_o), Some(1));
+    }
+
+    #[test]
+    fn groups_head_their_consoles_and_metadata_is_shown_and_searched() {
+        use ratatui::backend::TestBackend;
+        let keys = Keys::new(&Default::default()).unwrap();
+        let config = Config::parse(
+            r#"
+[consoles.b-1]
+type = "command"
+command = "true"
+group = "edge-b"
+metadata = { Role = "storage", NetBox = "https://netbox.example.com/dcim/devices/7/" }
+
+[consoles.a-1]
+type = "command"
+command = "true"
+group = "edge-a"
+metadata = { Role = "compute" }
+
+[consoles.b-2]
+type = "command"
+command = "true"
+group = "edge-b"
+"#,
+            std::path::Path::new("c.toml"),
+        )
+        .unwrap();
+        let mut picker = Picker::new(&config, false);
+        let names = |p: &Picker| {
+            p.visible()
+                .iter()
+                .map(|&i| p.rows[i].name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&picker), ["a-1", "b-1", "b-2"]);
+        picker.step(1);
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 25)).unwrap();
+        terminal.draw(|f| picker.draw(f, &keys)).unwrap();
+        let rendered = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        for text in [
+            "edge-a",
+            "edge-b",
+            "Metadata",
+            "storage",
+            "netbox.example.com",
+        ] {
+            assert!(rendered.contains(text), "{text}: {rendered}");
+        }
+        picker.filter = "storage".into();
+        assert_eq!(names(&picker), ["b-1"]);
+        picker.filter = "edge-a".into();
+        assert_eq!(names(&picker), ["a-1"]);
     }
 
     #[test]

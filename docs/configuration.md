@@ -57,6 +57,8 @@ password_command = "rbw get bmc-3"
 | Setting | | Default |
 | --- | --- | --- |
 | `description` | Shown by `console ls` and the picker | |
+| `group` | The picker lists the consoles of a group together, under its name | the type (and discovery section) |
+| `metadata` | Anything else about the console, as a table (see [Metadata](#metadata)) | |
 | `views` | The views offered, the first is opened by default | per type |
 | `read_only` | Never send keyboard or mouse input | `false` |
 | `start_command` | Run before opening a console session | |
@@ -66,6 +68,27 @@ password_command = "rbw get bmc-3"
 | `extra_commands` | More commands the picker offers for the console (see [Extra commands](#extra-commands)) | |
 | `power_commands` | `openstack`, `oci` and `ipmi`: offer the built-in power commands (see [Extra commands](#extra-commands)) | `true` |
 | `ssh` | An SSH session to the host, as its `ssh` view (see [SSH](#ssh)) | |
+
+### Metadata
+
+`metadata` is a table of your own labels: a role, an inventory link, a
+rack. The values are strings, numbers, booleans, dates, or lists of those
+(shown joined with `, `). The picker shows them, in the order written,
+under Metadata in its Details pane, and its search matches them, like the
+`group`:
+
+```toml
+[consoles.bmc-1]
+type = "ipmi"
+host = "192.0.2.10"
+password_command = "rbw get bmc-1"
+group = "edge-1"
+
+[consoles.bmc-1.metadata]
+role = "compute"
+netbox = "https://netbox.example.com/dcim/devices/1/"
+tags = ["gpu", "rack-4"]
+```
 
 The views of each type:
 
@@ -433,7 +456,7 @@ open = ["enter", "o"]
 graphical = ["v"]
 text = ["s"]
 detach = ["ctrl-]", "ctrl-5"]
-restart = ["ctrl-r", "f5"]
+restart = ["f5"]
 next_view = ["f6"]
 ```
 

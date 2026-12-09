@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reconnect (`restart`) is `F5` only: `Ctrl+R` reached the remote shell's history search too often. Set `restart = ["ctrl-r", "f5"]` under `[tui.keys]` to get it back.
+- IPMI Serial over LAN runs in a pane of the TUI, like SSH: Esc Esc (or the detach key) goes back to the picker.
+- Consoles take `group`, which the picker lists them under, and `metadata`, a table of your own labels (strings, numbers, booleans, lists) that the Details pane shows and the search matches.
 - `ipmi` consoles take `cipher_suite` (`ipmitool -C`), for BMCs that refuse `ipmitool`'s default cipher suite.
 - The loading screen shows what the start command prints, in a box that follows its last lines, and keeps it on screen when the command fails.
 - Colour the server status (running, stopped, failed, in between) in the Details pane, and show its dot in the global search list too.

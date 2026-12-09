@@ -173,7 +173,7 @@ impl Probe {
     pub fn verdict(&self, forced: bool) -> Result<(), String> {
         if !self.passthrough_enabled() {
             return Err(format!(
-                "tmux does not pass images through: `allow-passthrough` is `{}` for this pane. Run `tmux set -p allow-passthrough on` (or put `set -g allow-passthrough on` in tmux.conf), then press Ctrl+R.",
+                "tmux does not pass images through: `allow-passthrough` is `{}` for this pane. Run `tmux set -p allow-passthrough on` (or put `set -g allow-passthrough on` in tmux.conf), then press F5.",
                 printable(&self.passthrough)
             ));
         }
@@ -200,7 +200,7 @@ impl Probe {
             ),
         };
         Err(format!(
-            "The terminal behind tmux is not known to show images ({what}). It needs the Kitty graphics protocol (kitty, WezTerm, Ghostty, Konsole or TermuxPP); if it has it, set {OVERRIDE_ENV}=kitty and press Ctrl+R."
+            "The terminal behind tmux is not known to show images ({what}). It needs the Kitty graphics protocol (kitty, WezTerm, Ghostty, Konsole or TermuxPP); if it has it, set {OVERRIDE_ENV}=kitty and press F5."
         ))
     }
 }
@@ -213,7 +213,7 @@ pub fn outside_reason(term: &str) -> String {
         format!("is `{}`", printable(term))
     };
     format!(
-        "This terminal is not known to show images (TERM {term}). It needs the Kitty graphics protocol (kitty, WezTerm, Ghostty, Konsole or TermuxPP); if it has it, set {OVERRIDE_ENV}=kitty and press Ctrl+R."
+        "This terminal is not known to show images (TERM {term}). It needs the Kitty graphics protocol (kitty, WezTerm, Ghostty, Konsole or TermuxPP); if it has it, set {OVERRIDE_ENV}=kitty and press F5."
     )
 }
 

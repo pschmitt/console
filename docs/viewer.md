@@ -22,7 +22,7 @@ tmux set -g allow-passthrough on
 The viewer asks tmux which terminal the client runs in (its name, its
 `XTVERSION` answer and its environment), so the terminal decides, not
 `TERM`. After changing `allow-passthrough` or moving the session to
-another terminal, `Ctrl+R` checks again. Run as root through `sudo`, the
+another terminal, `F5` checks again. Run as root through `sudo`, the
 viewer only talks to a tmux server that belongs to root or to the user who
 started `sudo`.
 

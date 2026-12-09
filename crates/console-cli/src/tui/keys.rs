@@ -45,7 +45,7 @@ const DEFAULTS: &[(Action, &str, &[&str])] = &[
     (Help, "help", &["?"]),
     (Detach, "detach", &["ctrl-]", "ctrl-5"]),
     (ToggleInput, "toggle_input", &["ctrl-t"]),
-    (Restart, "restart", &["ctrl-r", "f5"]),
+    (Restart, "restart", &["f5"]),
     (Next, "next_view", &["f6"]),
     (Commands, "commands", &["ctrl-k"]),
 ];

@@ -118,7 +118,7 @@ const NO_GRAPHICS: &str = "This terminal cannot show the remote desktop: it need
 
 /// Shown when tmux did not answer in time: it is not installed, or the
 /// session is not reachable from here.
-const NO_TMUX_ANSWER: &str = "Could not ask tmux about the terminal (is `tmux` on PATH, and is the session reachable?). Press Ctrl+R to try again, or set CONSOLE_GRAPHICS=kitty if the terminal behind tmux shows images.";
+const NO_TMUX_ANSWER: &str = "Could not ask tmux about the terminal (is `tmux` on PATH, and is the session reachable?). Press F5 to try again, or set CONSOLE_GRAPHICS=kitty if the terminal behind tmux shows images.";
 
 fn running_as_root() -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
@@ -207,7 +207,7 @@ impl Default for KeyHints {
     fn default() -> Self {
         Self {
             toggle_input: "Ctrl+T".into(),
-            restart: "Ctrl+R/F5".into(),
+            restart: "F5".into(),
             cancel: String::new(),
             next: "F6".into(),
             exit: String::new(),
@@ -358,7 +358,7 @@ impl Viewer {
         self.retire();
     }
 
-    /// Start again (`Ctrl+R`, `F5`): terminal graphics are looked for once
+    /// Start again (`F5`): terminal graphics are looked for once
     /// more, and the connection is made anew.
     pub fn restart(&mut self) {
         self.stop();
@@ -945,7 +945,7 @@ pub fn loading_screen(
     if secs >= 10 {
         lines.push(Line::default());
         lines.push(Line::from(hint.to_string().dim()));
-        lines.push(Line::from("Ctrl+R starts over".dim()));
+        lines.push(Line::from("F5 starts over".dim()));
     }
     lines
 }
@@ -984,7 +984,7 @@ mod loading_tests {
             Duration::from_secs(25),
             "hint",
         ));
-        assert!(late.contains("hint") && late.contains("Ctrl+R"));
+        assert!(late.contains("hint") && late.contains("F5"));
         // The spinner moves.
         let a = text(&loading_screen("w", "s", Duration::from_millis(0), "h"));
         let b = text(&loading_screen("w", "s", Duration::from_millis(100), "h"));

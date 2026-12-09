@@ -215,6 +215,12 @@ pub struct Entry {
     pub kind: Option<Kind>,
     /// Shown in listings.
     pub description: Option<String>,
+    /// The picker shows the consoles of a group under one heading.
+    pub group: Option<String>,
+    /// Anything else about the console, label by label (a role, an
+    /// inventory link), in the order written: the picker shows it.
+    #[serde(default, deserialize_with = "ordered_metadata")]
+    pub metadata: Option<Vec<(String, String)>>,
     /// The views offered, the first one by default.
     pub views: Option<Vec<ViewKind>>,
     /// Never send keyboard or mouse input.
@@ -301,6 +307,8 @@ macro_rules! entry_fields {
     ($m:ident) => {
         $m! {
             description: None,
+            group: None,
+            metadata: None,
             views: None,
             read_only: None,
             start_command: None,
@@ -542,6 +550,8 @@ impl Entry {
             name: name.to_string(),
             kind,
             description: e.description.clone(),
+            group: check_group(e.group.as_deref())?,
+            metadata: check_metadata(e.metadata.clone().unwrap_or_default())?,
             read_only,
             start_command: e.start_command,
             stop_command: e.stop_command,
@@ -817,6 +827,86 @@ fn check_extra_commands(commands: Vec<ExtraCommand>) -> Result<Vec<ExtraCommand>
     Ok(commands)
 }
 
+/// A table, in the order written, its values as text: strings, numbers,
+/// booleans, dates, and lists of those (joined with ", ").
+fn ordered_metadata<'de, D>(deserializer: D) -> Result<Option<Vec<(String, String)>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    fn text(value: toml::Value) -> Option<String> {
+        match value {
+            toml::Value::String(s) => Some(s),
+            toml::Value::Integer(n) => Some(n.to_string()),
+            toml::Value::Float(n) => Some(n.to_string()),
+            toml::Value::Boolean(b) => Some(b.to_string()),
+            toml::Value::Datetime(d) => Some(d.to_string()),
+            toml::Value::Array(items) => items
+                .into_iter()
+                .map(|item| match item {
+                    toml::Value::Array(_) | toml::Value::Table(_) => None,
+                    item => text(item),
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|items| items.join(", ")),
+            toml::Value::Table(_) => None,
+        }
+    }
+    struct Visitor;
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = Vec<(String, String)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a table of strings, numbers, booleans or lists of them")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some((label, value)) = map.next_entry::<String, toml::Value>()? {
+                let value = text(value).ok_or_else(|| {
+                    serde::de::Error::custom(format!(
+                        "metadata: \"{label}\" must be a string, a number, a boolean or a list of them"
+                    ))
+                })?;
+                out.push((label, value));
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_map(Visitor).map(Some)
+}
+
+/// A group name: not empty, no control characters (it is drawn as is).
+fn check_group(group: Option<&str>) -> Result<Option<String>> {
+    let Some(group) = group else { return Ok(None) };
+    let group = group.trim();
+    if group.is_empty() {
+        bail!("group must not be empty");
+    }
+    if group.chars().any(char::is_control) {
+        bail!("group must not contain control characters");
+    }
+    Ok(Some(group.to_string()))
+}
+
+/// The `metadata` of a console: labels not empty and unique, and nothing
+/// that would move the cursor when drawn.
+fn check_metadata(metadata: Vec<(String, String)>) -> Result<Vec<(String, String)>> {
+    let mut labels = std::collections::BTreeSet::new();
+    for (label, value) in &metadata {
+        if label.trim().is_empty() {
+            bail!("metadata: a label is empty");
+        }
+        if label.chars().chain(value.chars()).any(char::is_control) {
+            bail!("metadata: \"{label}\" must not contain control characters");
+        }
+        if !labels.insert(label.as_str()) {
+            bail!("metadata: \"{label}\" is there twice");
+        }
+    }
+    Ok(metadata)
+}
+
 fn plain_name(what: &str, value: &str) -> Result<()> {
     if value.is_empty()
         || value.len() > 64
@@ -1041,6 +1131,10 @@ pub struct Console {
     pub name: String,
     pub kind: Kind,
     pub description: Option<String>,
+    /// The heading the picker shows it under.
+    pub group: Option<String>,
+    /// Label and value pairs, for the picker.
+    pub metadata: Vec<(String, String)>,
     pub read_only: bool,
     pub start_command: Option<String>,
     pub stop_command: Option<String>,
@@ -1286,6 +1380,44 @@ mod tests {
                 parse(&format!("[consoles.x]\n{bad}\n"))
                     .console("x")
                     .is_err(),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn groups_and_metadata_keep_their_order_and_are_checked() {
+        let parse = |text: &str| Config::parse(text, Path::new("c.toml")).unwrap();
+        let c = parse(
+            "[consoles.bmc-1]\ntype = \"ipmi\"\nhost = \"192.0.2.1\"\n\
+             password_command = \"true\"\ngroup = \" edge-1 \"\n\
+             metadata = { Role = \"compute\", NetBox = \"https://netbox.example.com/dcim/devices/1/\", Rack = 12, Spare = false, Tags = [\"a\", 2] }\n",
+        );
+        let bmc = c.console("bmc-1").unwrap();
+        assert_eq!(bmc.group.as_deref(), Some("edge-1"));
+        assert_eq!(
+            bmc.metadata
+                .iter()
+                .map(|(label, value)| format!("{label}={value}"))
+                .collect::<Vec<_>>(),
+            [
+                "Role=compute",
+                "NetBox=https://netbox.example.com/dcim/devices/1/",
+                "Rack=12",
+                "Spare=false",
+                "Tags=a, 2"
+            ]
+        );
+        for bad in [
+            "group = \"\"",
+            "group = \"a\\u001b[2J\"",
+            "metadata = { \"\" = \"x\" }",
+            "metadata = { Role = \"a\\nb\" }",
+            "metadata = { Role = { nested = 1 } }",
+        ] {
+            let text = format!("[consoles.x]\ntype = \"command\"\ncommand = \"true\"\n{bad}\n");
+            assert!(
+                Config::parse(&text, Path::new("c.toml")).map_or(true, |c| c.console("x").is_err()),
                 "{bad}"
             );
         }

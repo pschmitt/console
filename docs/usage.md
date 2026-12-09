@@ -75,13 +75,17 @@ Serial consoles, console logs and commands run in the current terminal.
   sent except the detach key. The `auto` view falls back to the console
   log when the server has no serial console.
 - **OCI**: an SSH session. Inside the TUI, `Ctrl+]` returns to the picker,
-  `F6` switches views, and `Ctrl+R` reconnects. In a standalone SSH session,
+  `F6` switches views, and `F5` reconnects. In a standalone SSH session,
   `~.` disconnects. OCI serial cannot be opened read-only.
 - **SSH**: runs the `ssh` client. Inside the TUI, `Ctrl+]` or `Esc` twice
-  returns to the picker, `F6` switches views, and `Ctrl+R` reconnects. A
+  returns to the picker, `F6` switches views, and `F5` reconnects. A
   session that fails stays on screen until a key is pressed, so its error
   can be read. When the host's address has to be asked from the provider,
   `Ctrl+C` or `Esc` cancels. SSH cannot be opened read-only.
+- **IPMI**: `ipmitool sol activate`, after closing a session left open.
+  Inside the TUI, `Ctrl+]` or `Esc` twice returns to the picker, `F6`
+  switches views, and `F5` reconnects; on its own, `~.` disconnects.
+  It cannot be opened read-only.
 - **Command**: runs with `sh -c` until it exits. It cannot be opened read-only because the command controls the terminal.
 
 From the picker, `Ctrl+C` or `Esc` during OCI setup returns immediately.
@@ -91,7 +95,7 @@ the OCI entry in the picker.
 
 An explicit OpenStack `log` view stays in the TUI and refreshes every three
 seconds. Scroll with the arrow keys, Page Up and Page Down, or the mouse.
-`Ctrl+R` refreshes immediately, `Ctrl+]` or `Esc` goes back, and `F6` switches views.
+`F5` refreshes immediately, `Ctrl+]` or `Esc` goes back, and `F6` switches views.
 
 Direct `rbw get …` commands used for a password or OCI identity trigger an interactive
 `rbw unlock` if the vault is locked.
@@ -102,7 +106,7 @@ Direct `rbw get …` commands used for a password or OCI identity trigger an int
 | --- | --- |
 | `Ctrl+]`, `Esc` twice | Leave the viewer (quit, or back to the picker) |
 | `Ctrl+T` | Toggle view-only (not for read-only consoles) |
-| `Ctrl+R`, `F5` | Reconnect |
+| `F5` | Reconnect |
 | `F6` | Switch to the console's next view |
 | `q`, `Esc` | Leave, while view-only |
 
