@@ -295,6 +295,7 @@ select an item when several have the same name.
 | `username` | The BMC user | `ipmitool`'s |
 | `password_file`, `password_command` | The BMC password | required |
 | `interface` | `lanplus` (IPMI 2.0) or `lan` (IPMI 1.5) | `lanplus` |
+| `cipher_suite` | The RMCP+ cipher suite, 0 to 17 (`ipmitool -C`), for BMCs that refuse the default; `lanplus` only | `ipmitool`'s |
 
 The `serial` view is Serial over LAN. A console of this type has no `ssh`
 view of its own host (`host` is the BMC): set `host` in its `ssh` section

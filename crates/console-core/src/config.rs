@@ -284,6 +284,9 @@ pub struct Entry {
     // IPMI.
     /// `lanplus` (IPMI 2.0, the default) or `lan`.
     pub interface: Option<String>,
+    /// The RMCP+ cipher suite (`ipmitool -C`), for BMCs that refuse
+    /// `ipmitool`'s default.
+    pub cipher_suite: Option<u32>,
 
     /// The SSH session to the host: its `ssh` view.
     pub ssh: Option<crate::ssh::Settings>,
@@ -341,6 +344,7 @@ macro_rules! entry_fields {
             close_others: Some(&[Kind::Oci]),
             command: Some(&[Kind::Command]),
             interface: Some(&[Kind::Ipmi]),
+            cipher_suite: Some(&[Kind::Ipmi]),
         }
     };
 }
@@ -582,12 +586,25 @@ impl Entry {
             .interface
             .as_deref()
             .map_or(Ok(crate::ipmi::Interface::Lanplus), str::parse)?;
+        let cipher_suite = match self.cipher_suite {
+            None => None,
+            Some(n) => Some(
+                u8::try_from(n)
+                    .ok()
+                    .filter(|n| *n <= 17)
+                    .context("cipher_suite must be between 0 and 17")?,
+            ),
+        };
+        if cipher_suite.is_some() && interface != crate::ipmi::Interface::Lanplus {
+            bail!("cipher_suite needs interface lanplus");
+        }
         Ok(crate::ipmi::Ipmi {
             host,
             port,
             username: self.username.clone(),
             password,
             interface,
+            cipher_suite,
         })
     }
 
@@ -1261,6 +1278,8 @@ mod tests {
             "type = \"ipmi\"\npassword_command = \"x\"",
             "type = \"ipmi\"\nhost = \"bmc\"",
             "type = \"ipmi\"\nhost = \"bmc\"\npassword_command = \"x\"\ninterface = \"serial\"",
+            "type = \"ipmi\"\nhost = \"bmc\"\npassword_command = \"x\"\ncipher_suite = 18",
+            "type = \"ipmi\"\nhost = \"bmc\"\npassword_command = \"x\"\ninterface = \"lan\"\ncipher_suite = 3",
             "type = \"vnc\"\npower_commands = true",
         ] {
             assert!(

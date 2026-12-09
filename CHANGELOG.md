@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `ipmi` consoles take `cipher_suite` (`ipmitool -C`), for BMCs that refuse `ipmitool`'s default cipher suite.
 - The loading screen shows what the start command prints, in a box that follows its last lines, and keeps it on screen when the command fails.
 - Colour the server status (running, stopped, failed, in between) in the Details pane, and show its dot in the global search list too.
 - Add the `ipmi` console type: Serial over LAN through `ipmitool` (`host`, `port`, `username`, a password source, `interface`), and `ipmi://USER@BMC:PORT` URIs.

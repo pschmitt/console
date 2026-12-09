@@ -55,6 +55,8 @@ pub struct Ipmi {
     pub username: Option<String>,
     pub password: Secret,
     pub interface: Interface,
+    /// `ipmitool -C`: the RMCP+ cipher suite (lanplus only).
+    pub cipher_suite: Option<u8>,
 }
 
 impl Ipmi {
@@ -68,6 +70,10 @@ impl Ipmi {
             "-p".into(),
             self.port.to_string(),
         ];
+        if let Some(suite) = self.cipher_suite {
+            out.push("-C".into());
+            out.push(suite.to_string());
+        }
         if let Some(user) = &self.username {
             out.push("-U".into());
             out.push(user.clone());
@@ -137,6 +143,7 @@ mod tests {
             username: Some("ADMIN".into()),
             password: Secret::Value(zeroize::Zeroizing::new("hunter2".into())),
             interface: Interface::Lanplus,
+            cipher_suite: None,
         };
         assert_eq!(
             bmc.args(&["sol", "activate"]).join(" "),
@@ -148,6 +155,22 @@ mod tests {
             command
                 .get_envs()
                 .any(|(k, v)| k == PASSWORD_ENV && v.is_some_and(|v| v == "hunter2"))
+        );
+    }
+
+    #[test]
+    fn a_cipher_suite_is_passed_on() {
+        let bmc = Ipmi {
+            host: "192.0.2.10".into(),
+            port: PORT,
+            username: None,
+            password: Secret::Value(zeroize::Zeroizing::new("hunter2".into())),
+            interface: Interface::Lanplus,
+            cipher_suite: Some(3),
+        };
+        assert_eq!(
+            bmc.args(&["chassis", "power", "on"]).join(" "),
+            "-I lanplus -H 192.0.2.10 -p 623 -C 3 -E chassis power on"
         );
     }
 }
