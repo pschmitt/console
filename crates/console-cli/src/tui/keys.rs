@@ -23,6 +23,7 @@ pub enum Action {
     ToggleInput,
     Restart,
     Next,
+    Commands,
 }
 
 use Action::*;
@@ -46,6 +47,7 @@ const DEFAULTS: &[(Action, &str, &[&str])] = &[
     (ToggleInput, "toggle_input", &["ctrl-t"]),
     (Restart, "restart", &["ctrl-r", "f5"]),
     (Next, "next_view", &["f6"]),
+    (Commands, "commands", &["ctrl-k"]),
 ];
 
 struct Binding {
@@ -55,6 +57,60 @@ struct Binding {
 }
 
 pub struct Keys(Vec<(Action, Vec<Binding>)>);
+
+/// KEY as the chords are written: a letter's case carries Shift.
+fn normalize(key: KeyEvent) -> (KeyCode, KeyModifiers) {
+    let mut modifiers = key.modifiers;
+    let code = if let KeyCode::Char(c) = key.code {
+        let c = if modifiers.contains(KeyModifiers::SHIFT) {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        };
+        modifiers.remove(KeyModifiers::SHIFT);
+        KeyCode::Char(c)
+    } else {
+        key.code
+    };
+    (code, modifiers)
+}
+
+/// A key written like the ones in `[tui.keys]` (`ctrl-o`, `alt-p`, `P`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chord {
+    code: KeyCode,
+    modifiers: KeyModifiers,
+}
+
+impl Chord {
+    pub fn parse(text: &str) -> Result<Self> {
+        let (code, modifiers) = chord(text).with_context(|| format!("invalid key {text:?}"))?;
+        Ok(Self { code, modifiers })
+    }
+
+    pub fn matches(self, key: KeyEvent) -> bool {
+        normalize(key) == (self.code, self.modifiers)
+    }
+
+    /// Whether the picker needs the chord for itself: an action's key, Tab,
+    /// Backspace or a bare Left or Right.
+    pub fn reserved(self, keys: &Keys) -> bool {
+        keys.in_picker(KeyEvent::new(self.code, self.modifiers))
+            || matches!(
+                self.code,
+                KeyCode::Tab | KeyCode::BackTab | KeyCode::Backspace
+            )
+            || (matches!(self.code, KeyCode::Left | KeyCode::Right) && self.modifiers.is_empty())
+    }
+
+    /// Whether the chord types text: a character without Ctrl or Alt.
+    pub fn is_text(self) -> bool {
+        matches!(self.code, KeyCode::Char(_))
+            && !self
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    }
+}
 
 fn chord(text: &str) -> Option<(KeyCode, KeyModifiers)> {
     let mut rest = text;
@@ -136,19 +192,30 @@ impl Keys {
         Ok(Self(all))
     }
 
+    /// Whether KEY belongs to an action of the picker.
+    pub fn in_picker(&self, key: KeyEvent) -> bool {
+        const PICKER: &[Action] = &[
+            Quit,
+            Back,
+            Up,
+            Down,
+            First,
+            Last,
+            Filter,
+            NewConnection,
+            Refresh,
+            GlobalSearch,
+            Open,
+            Graphical,
+            Text,
+            Help,
+            Commands,
+        ];
+        PICKER.iter().any(|&action| self.is(action, key))
+    }
+
     pub fn is(&self, action: Action, key: KeyEvent) -> bool {
-        let mut modifiers = key.modifiers;
-        let code = if let KeyCode::Char(c) = key.code {
-            let c = if modifiers.contains(KeyModifiers::SHIFT) {
-                c.to_ascii_uppercase()
-            } else {
-                c
-            };
-            modifiers.remove(KeyModifiers::SHIFT);
-            KeyCode::Char(c)
-        } else {
-            key.code
-        };
+        let (code, modifiers) = normalize(key);
         if action == Quit && code == KeyCode::Char('Q') && modifiers == KeyModifiers::ALT {
             return true;
         }

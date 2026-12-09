@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `extra_commands`: named commands per console (power on, power off, …), run in the background from the picker, from a palette on `Ctrl+K` (`commands` in `[tui.keys]`) or with a key of their own.
 - Add `wait_for` and `wait_timeout`: after `start_command`, wait until a `host:port` or URL accepts connections (for a machine that was just powered on) before the session opens.
 - `console NAME` shows the start command, the `wait_for` wait and the stop command on the loading screen of the viewer instead of plain lines.
 - Fix `console NAME --ssh` (and `--mode ssh`) saying a configured console has no ssh view: the `[consoles.NAME.ssh]` section was lost when the command-line options were applied. A user `[defaults]` likewise no longer drops the system's `[defaults.ssh]`.

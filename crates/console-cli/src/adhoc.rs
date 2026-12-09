@@ -136,9 +136,10 @@ fn from_uri(uri: &str, overrides: &mut Entry) -> Result<(String, Entry)> {
         || query.stop_command.is_some()
         || query.wait_for.is_some()
         || query.wait_timeout.is_some()
+        || query.extra_commands.is_some()
     {
         bail!(
-            "set start_command, stop_command and wait_for in trusted configuration or with --option"
+            "set start_command, stop_command, wait_for and extra_commands in trusted configuration or with --option"
         );
     }
     if query.identity_command.is_some() {
@@ -232,6 +233,18 @@ mod tests {
         )
         .unwrap();
         assert!(vnc(&c).unencrypted_remote());
+    }
+
+    #[test]
+    fn a_uri_cannot_carry_commands() {
+        for query in [
+            "start_command=echo",
+            "extra_commands=[{name=\"x\",command=\"true\"}]",
+        ] {
+            let uri = format!("vnc://127.0.0.1?{query}");
+            let err = resolve(&Config::default(), &uri, &args("")).unwrap_err();
+            assert!(format!("{err:#}").contains("trusted"), "{err:#}");
+        }
     }
 
     #[test]

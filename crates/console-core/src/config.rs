@@ -221,6 +221,9 @@ pub struct Entry {
     pub wait_for: Option<String>,
     /// How many seconds to wait for it.
     pub wait_timeout: Option<u32>,
+    /// More commands the picker offers for the console (power it on or
+    /// off, for example).
+    pub extra_commands: Option<Vec<ExtraCommand>>,
 
     // Direct VNC and RDP.
     pub host: Option<String>,
@@ -290,6 +293,7 @@ macro_rules! entry_fields {
             stop_command: None,
             wait_for: None,
             wait_timeout: None,
+            extra_commands: None,
             host: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh]),
             port: Some(&[Kind::Vnc, Kind::Rdp, Kind::Ssh]),
             allow_remote: Some(&[Kind::Vnc]),
@@ -458,6 +462,7 @@ impl Entry {
             None if e.wait_timeout.is_some() => bail!("wait_timeout needs wait_for"),
             None => None,
         };
+        let extra_commands = check_extra_commands(e.extra_commands.clone().unwrap_or_default())?;
         let read_only = e.read_only.unwrap_or(false);
         let views = match &e.views {
             Some(v) if v.is_empty() => bail!("views must not be empty"),
@@ -512,6 +517,7 @@ impl Entry {
             start_command: e.start_command,
             stop_command: e.stop_command,
             wait_for,
+            extra_commands,
             views: out,
         })
     }
@@ -690,6 +696,37 @@ impl Entry {
             keymap: endpoint::check_keymap(self.keymap.as_deref())?,
         })
     }
+}
+
+/// Check the `extra_commands` of a console: each has a name and a command,
+/// and no two share a name or a key.
+fn check_extra_commands(commands: Vec<ExtraCommand>) -> Result<Vec<ExtraCommand>> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut keys = std::collections::BTreeSet::new();
+    for command in &commands {
+        let name = command.name.trim();
+        if name.is_empty() {
+            bail!("extra_commands: name must not be empty");
+        }
+        if name.chars().any(char::is_control) {
+            bail!("extra_commands: name must not contain control characters");
+        }
+        if !names.insert(name) {
+            bail!("extra_commands: two commands are called \"{name}\"");
+        }
+        if command.command.trim().is_empty() {
+            bail!("extra_commands: the command of \"{name}\" must not be empty");
+        }
+        if let Some(key) = &command.key {
+            if key.trim().is_empty() {
+                bail!("extra_commands: the key of \"{name}\" must not be empty");
+            }
+            if !keys.insert(key.as_str()) {
+                bail!("extra_commands: two commands use the key {key}");
+            }
+        }
+    }
+    Ok(commands)
 }
 
 fn plain_name(what: &str, value: &str) -> Result<()> {
@@ -891,6 +928,20 @@ impl WaitFor {
     }
 }
 
+/// A command offered for a console in the picker, beside its views: run in
+/// the background (`sh -c`, without the terminal), for example to power the
+/// machine on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtraCommand {
+    /// Shown in the picker's command palette.
+    pub name: String,
+    pub command: String,
+    /// Runs the command from the picker without the palette (`alt-o`,
+    /// `alt-p`, `P`).
+    pub key: Option<String>,
+}
+
 /// A resolved, checked console.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Console {
@@ -902,6 +953,8 @@ pub struct Console {
     pub stop_command: Option<String>,
     /// Waited for after `start_command` and before the session opens.
     pub wait_for: Option<WaitFor>,
+    /// Run on request from the picker.
+    pub extra_commands: Vec<ExtraCommand>,
     /// At least one; the first is the default.
     pub views: Vec<View>,
 }
@@ -1091,6 +1144,46 @@ mod tests {
         )
         .unwrap();
         assert!(c.console("a").is_err());
+    }
+
+    #[test]
+    fn extra_commands_are_checked_and_come_from_the_defaults() {
+        let parse = |text: &str| Config::parse(text, Path::new("c.toml")).unwrap();
+        let c = parse(
+            "[defaults]\nextra_commands = [{ name = \"Ping\", command = \"ping -c1 example.com\" }]\n\
+             [consoles.a]\ntype = \"command\"\ncommand = \"true\"\n\
+             [[consoles.a.extra_commands]]\nname = \"Power on\"\ncommand = \"kvm-power on\"\nkey = \"P\"\n\
+             [[consoles.a.extra_commands]]\nname = \"Power off\"\ncommand = \"kvm-power off\"\n\
+             [consoles.b]\ntype = \"command\"\ncommand = \"true\"\n",
+        );
+        let a = c.console("a").unwrap().extra_commands;
+        assert_eq!(
+            a.iter()
+                .map(|x| (x.name.as_str(), x.key.as_deref()))
+                .collect::<Vec<_>>(),
+            [("Power on", Some("P")), ("Power off", None)]
+        );
+        assert_eq!(c.console("b").unwrap().extra_commands[0].name, "Ping");
+
+        let base = "[consoles.a]\ntype = \"command\"\ncommand = \"true\"\n";
+        for bad in [
+            "extra_commands = [{ name = \"x\", command = \"\" }]",
+            "extra_commands = [{ name = \" \", command = \"true\" }]",
+            "extra_commands = [{ name = \"x\", command = \"a\" }, { name = \"x\", command = \"b\" }]",
+            "extra_commands = [{ name = \"x\", command = \"a\", key = \"P\" }, { name = \"y\", command = \"b\", key = \"P\" }]",
+        ] {
+            assert!(
+                parse(&format!("{base}{bad}\n")).console("a").is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            Config::parse(
+                &format!("{base}extra_commands = [{{ name = \"x\", cmd = \"a\" }}]\n"),
+                Path::new("c.toml")
+            )
+            .is_err()
+        );
     }
 
     use super::*;

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, bail};
-use console_core::config::{Console, Target, View, WaitFor};
+use console_core::config::{Console, ExtraCommand, Target, View, WaitFor};
 use console_core::endpoint::{Secret, VncSource};
 use zeroize::Zeroizing;
 
@@ -236,17 +236,31 @@ fn run_hook(field: &str, command: &str) -> Result<()> {
 /// Start a lifecycle command: `sh -c`, without terminal input or output, in a
 /// process group of its own so that it can be stopped as a whole.
 pub fn spawn_hook(field: &str, command: &str) -> Result<std::process::Child> {
+    background(command)
+        .spawn()
+        .with_context(|| format!("cannot run {field}"))
+}
+
+/// Start an extra command of the console called NAME like a lifecycle
+/// command, with `CONSOLE_NAME` set to NAME.
+pub fn spawn_extra(name: &str, extra: &ExtraCommand) -> Result<std::process::Child> {
+    background(&extra.command)
+        .env("CONSOLE_NAME", name)
+        .spawn()
+        .with_context(|| format!("cannot run {}", extra.name))
+}
+
+fn background(command: &str) -> Command {
     use std::os::unix::process::CommandExt as _;
-    Command::new("sh")
-        .arg("-c")
+    let mut out = Command::new("sh");
+    out.arg("-c")
         .arg(command)
         .env_remove("CONSOLE_PASSWORD")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .with_context(|| format!("cannot run {field}"))
+        .process_group(0);
+    out
 }
 
 /// What a lifecycle command's exit STATUS means.

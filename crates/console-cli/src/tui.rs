@@ -35,7 +35,7 @@ mod keys;
 mod log;
 mod search;
 mod serial;
-use keys::{Action, Keys};
+use keys::{Action, Chord, Keys};
 
 /// The terminal in TUI mode, with the mouse; restored when dropped.
 struct Screen(Option<DefaultTerminal>);
@@ -452,10 +452,23 @@ fn wait_for(screen: &mut Screen, name: &str, target: &WaitFor) -> Result<()> {
     }
 }
 
-/// A stop command that runs on after its session, while the picker is back.
+/// A command that runs in the background while the picker is shown: the
+/// stop command of a session that ended, or an extra command.
 struct Cleanup {
     name: String,
+    /// The extra command, or `None` for the stop command.
+    command: Option<String>,
     child: std::process::Child,
+}
+
+impl Cleanup {
+    /// What the status line says while it runs.
+    fn label(&self) -> String {
+        match &self.command {
+            Some(command) => format!("{}: {command}", self.name),
+            None => format!("cleaning up {}", self.name),
+        }
+    }
 }
 
 /// Waiting for a child with a deadline.
@@ -658,7 +671,8 @@ struct Picker {
     /// The drawn list's selection and scroll position.
     list_state: ListState,
     status: String,
-    /// Consoles whose stop command is still running.
+    /// The commands still running in the background, as the status line
+    /// shows them.
     background: Vec<String>,
     help: bool,
     help_scroll: u16,
@@ -796,6 +810,52 @@ impl Picker {
     fn selected(&self) -> Option<usize> {
         let visible = self.visible();
         self.state.selected().and_then(|i| visible.get(i).copied())
+    }
+
+    /// The selected host's console, when it resolves.
+    fn selected_console(&self) -> Option<&Console> {
+        self.selected()
+            .and_then(|i| self.rows[i].console.as_ref().ok())
+    }
+
+    /// Mark the consoles whose extra command keys cannot be parsed, or are
+    /// keys the picker itself needs, as invalid.
+    fn check_keys(&mut self, keys: &Keys) {
+        for row in &mut self.rows {
+            let Ok(console) = &row.console else { continue };
+            let problem = console.extra_commands.iter().find_map(|command| {
+                let key = command.key.as_deref()?;
+                let error = match Chord::parse(key) {
+                    Err(error) => format!("{error:#}"),
+                    Ok(chord) if chord.reserved(keys) => {
+                        format!("the picker already uses {key}")
+                    }
+                    Ok(_) => return None,
+                };
+                Some(format!(
+                    "console \"{}\": extra_commands: \"{}\": {error}",
+                    row.name, command.name
+                ))
+            });
+            if let Some(problem) = problem {
+                row.console = Err(problem);
+            }
+        }
+    }
+
+    /// The extra command of the selected console that KEY runs. A key that
+    /// types text does so only outside the filter.
+    fn extra_command_for(&self, key: KeyEvent) -> Option<usize> {
+        self.selected_console()?
+            .extra_commands
+            .iter()
+            .position(|command| {
+                command
+                    .key
+                    .as_deref()
+                    .and_then(|key| Chord::parse(key).ok())
+                    .is_some_and(|chord| chord.matches(key) && !(self.filtering && chord.is_text()))
+            })
     }
 
     fn step(&mut self, by: isize) {
@@ -958,9 +1018,18 @@ impl Picker {
         } else {
             ""
         };
+        let commands = if self
+            .selected_console()
+            .is_some_and(|console| !console.extra_commands.is_empty())
+        {
+            keys.hint(Action::Commands)
+        } else {
+            ""
+        };
         let hints = [
             (keys.hint(Action::Help), "keys"),
             (keys.hint(Action::Open), "open"),
+            (commands, "commands"),
             ("Tab", "panes"),
             (keys.hint(Action::NewConnection), "new"),
             (keys.hint(Action::Filter), "filter"),
@@ -1266,9 +1335,8 @@ impl Picker {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() / 100) as usize;
             status_line.push(Span::raw(SPINNER[tick % SPINNER.len()]).fg(PICKER_FOCUS));
-            status_line.push(
-                Span::raw(format!(" cleaning up {}", self.background.join(", "))).fg(PICKER_MUTED),
-            );
+            status_line
+                .push(Span::raw(format!(" {}", self.background.join(", "))).fg(PICKER_MUTED));
             if !self.status.is_empty() {
                 status_line.push(Span::raw(" · ").fg(PICKER_MUTED));
             }
@@ -1858,39 +1926,40 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
     let mut hosts = Hosts::new(config);
     let (mut config, info) = hosts.list();
     let mut picker = Picker::new(&config, read_only);
+    picker.check_keys(&keys);
     picker.discovers = !hosts.base.discover.is_empty();
     picker.info = info;
     if hosts.busy() {
         picker.status = hosts.progress().into();
     }
     let mut screen = Screen::enter();
-    // Stop commands still running, in the background.
+    // Stop commands and extra commands still running, in the background.
     let cleanups: RefCell<Vec<Cleanup>> = RefCell::new(Vec::new());
     'picker: loop {
-        cleanups
-            .borrow_mut()
-            .retain_mut(|cleanup| match cleanup.child.try_wait() {
+        cleanups.borrow_mut().retain_mut(|cleanup| {
+            let field = cleanup.command.as_deref().unwrap_or("stop_command");
+            match cleanup.child.try_wait() {
                 Ok(None) => true,
                 Ok(Some(status)) => {
-                    if let Err(error) = crate::run::hook_result("stop_command", status) {
+                    if let Err(error) = crate::run::hook_result(field, status) {
                         picker.status = format!("{}: {error:#}", cleanup.name);
+                    } else if cleanup.command.is_some() {
+                        picker.status = format!("{}: {field} done", cleanup.name);
                     }
                     false
                 }
                 Err(error) => {
-                    picker.status = format!("{}: stop_command: {error}", cleanup.name);
+                    picker.status = format!("{}: {field}: {error}", cleanup.name);
                     false
                 }
-            });
-        picker.background = cleanups
-            .borrow()
-            .iter()
-            .map(|cleanup| cleanup.name.clone())
-            .collect();
+            }
+        });
+        picker.background = cleanups.borrow().iter().map(Cleanup::label).collect();
         if let Some(problems) = hosts.poll() {
             let (found, info) = hosts.list();
             config = found;
             picker.reload(&config, info);
+            picker.check_keys(&keys);
             picker.status = if problems.is_empty() {
                 hosts.progress().into()
             } else {
@@ -1965,6 +2034,23 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                 } else if keys.is(Action::Help, k) {
                     picker.help_scroll = 0;
                     picker.help = true;
+                    continue;
+                } else if keys.is(Action::Commands, k) {
+                    let Some(console) = picker.selected_console().cloned() else {
+                        continue;
+                    };
+                    if console.extra_commands.is_empty() {
+                        picker.status = format!("{} has no extra commands", console.name);
+                    } else if let Some(index) =
+                        command_palette(&mut screen, &mut picker, &keys, &console)?
+                    {
+                        run_extra_command(&mut picker, &cleanups, &console, index);
+                    }
+                    continue;
+                } else if let Some(index) = picker.extra_command_for(k) {
+                    if let Some(console) = picker.selected_console().cloned() {
+                        run_extra_command(&mut picker, &cleanups, &console, index);
+                    }
                     continue;
                 } else if picker.filtering
                     && !matches!(
@@ -2085,6 +2171,7 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
                     // The picker comes back at once; the status line shows it.
                     cleanups.borrow_mut().push(Cleanup {
                         name: console.name.clone(),
+                        command: None,
                         child: crate::run::spawn_hook(field, command)?,
                     });
                     return Ok(());
@@ -2136,6 +2223,174 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
         };
     }
     Ok(0)
+}
+
+/// Start extra command INDEX of CONSOLE in the background; the status line
+/// shows it until it ends.
+fn run_extra_command(
+    picker: &mut Picker,
+    cleanups: &RefCell<Vec<Cleanup>>,
+    console: &Console,
+    index: usize,
+) {
+    let command = &console.extra_commands[index];
+    if picker.read_only {
+        picker.status = format!(
+            "{}: extra commands do not run in read-only mode",
+            console.name
+        );
+        return;
+    }
+    match crate::run::spawn_extra(&console.name, command) {
+        Ok(child) => {
+            picker.status.clear();
+            cleanups.borrow_mut().push(Cleanup {
+                name: console.name.clone(),
+                command: Some(command.name.clone()),
+                child,
+            });
+        }
+        Err(error) => picker.status = format!("{}: {error:#}", console.name),
+    }
+}
+
+/// The extra commands of CONSOLE in a dialog over the picker: the one to
+/// run, or `None` when the dialog is closed.
+fn command_palette(
+    screen: &mut Screen,
+    picker: &mut Picker,
+    keys: &Keys,
+    console: &Console,
+) -> Result<Option<usize>> {
+    let commands = &console.extra_commands;
+    let chords: Vec<Option<Chord>> = commands
+        .iter()
+        .map(|command| {
+            command
+                .key
+                .as_deref()
+                .and_then(|key| Chord::parse(key).ok())
+        })
+        .collect();
+    let mut selected = 0usize;
+    loop {
+        screen.terminal().draw(|f| {
+            picker.draw(f, keys);
+            draw_palette(f, console, selected);
+        })?;
+        if !event::poll(Duration::from_millis(200))? {
+            continue;
+        }
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
+        if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            continue;
+        }
+        if keys.is(Action::Quit, key) {
+            return Err(console_core::terminal::Quit.into());
+        }
+        if is_interrupt(key) {
+            return Ok(None);
+        }
+        if let Some(index) = chords
+            .iter()
+            .position(|chord| chord.is_some_and(|chord| chord.matches(key)))
+        {
+            return Ok(Some(index));
+        }
+        if keys.is(Action::Open, key) {
+            return Ok(Some(selected));
+        } else if keys.is(Action::Back, key) || keys.is(Action::Commands, key) {
+            return Ok(None);
+        } else if keys.is(Action::Down, key) || key.code == KeyCode::Tab {
+            selected = (selected + 1) % commands.len();
+        } else if keys.is(Action::Up, key) || key.code == KeyCode::BackTab {
+            selected = selected.checked_sub(1).unwrap_or(commands.len() - 1);
+        } else if keys.is(Action::First, key) {
+            selected = 0;
+        } else if keys.is(Action::Last, key) {
+            selected = commands.len() - 1;
+        }
+    }
+}
+
+/// The command palette of CONSOLE, centred on the screen.
+fn draw_palette(f: &mut ratatui::Frame, console: &Console, selected: usize) {
+    let commands = &console.extra_commands;
+    let key_width = commands
+        .iter()
+        .map(|command| command.key.as_deref().map_or(0, |key| key.chars().count()))
+        .max()
+        .unwrap_or(0);
+    let name_width = commands
+        .iter()
+        .map(|command| command.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let title = format!(" Commands · {} ", console.name);
+    let footer = "Enter run · Esc close";
+    let area = f.area();
+    let inner_width = (name_width + key_width + 6)
+        .max(title.chars().count())
+        .max(footer.len() + 2);
+    let width = u16::try_from(inner_width + 2)
+        .unwrap_or(u16::MAX)
+        .min(area.width);
+    let height = u16::try_from(commands.len() + 4)
+        .unwrap_or(u16::MAX)
+        .min(area.height);
+    let dialog = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    f.render_widget(Clear, dialog);
+    let frame = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .style(Style::new().fg(PICKER_TEXT).bg(PICKER_PANEL))
+        .border_style(Style::new().fg(PICKER_FOCUS))
+        .title(Span::raw(title).fg(PICKER_TEXT).bold());
+    let inner = frame.inner(dialog);
+    f.render_widget(frame, dialog);
+    let [list, _, hints] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(u16::from(inner.height > 2)),
+        Constraint::Length(u16::from(inner.height > 1)),
+    ])
+    .areas(inner);
+    let row_width = usize::from(list.width);
+    let offset = (selected + 1).saturating_sub(usize::from(list.height));
+    let lines = commands
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .map(|(i, command)| {
+            let focused = i == selected;
+            let mut spans = vec![
+                if focused {
+                    Span::raw(" ▶ ").fg(PICKER_FOCUS)
+                } else {
+                    Span::raw(" • ").fg(PICKER_MINT)
+                },
+                Span::raw(command.name.as_str()),
+            ];
+            if let Some(key) = &command.key {
+                let used = Line::from(spans.clone()).width() + key.chars().count() + 1;
+                spans.push(Span::raw(" ".repeat(row_width.saturating_sub(used).max(1))));
+                spans.push(Span::raw(key.as_str()).fg(PICKER_GOLD).bold());
+            }
+            let line = Line::from(spans);
+            if focused {
+                line.style(Style::new().bg(PICKER_SELECTION).bold())
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>();
+    f.render_widget(Paragraph::new(lines), list);
+    f.render_widget(Line::from(format!(" {footer}")).fg(PICKER_MUTED), hints);
 }
 
 fn next_view(console: &Console, view: &View) -> View {
@@ -2198,6 +2453,60 @@ host = "10.9.9.9"
             std::path::Path::new("c.toml"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn extra_command_keys_run_from_the_picker_and_are_checked() {
+        let keys = Keys::new(&Default::default()).unwrap();
+        let config = Config::parse(
+            r#"
+[consoles.kvm]
+type = "command"
+command = "true"
+extra_commands = [
+  { name = "Power on", command = "true", key = "alt-o" },
+  { name = "Power off", command = "true", key = "O" },
+  { name = "Reset", command = "true" },
+]
+
+[consoles.clash]
+type = "command"
+command = "true"
+extra_commands = [{ name = "x", command = "true", key = "ctrl-p" }]
+
+[consoles.typo]
+type = "command"
+command = "true"
+extra_commands = [{ name = "x", command = "true", key = "hyper-x" }]
+"#,
+            std::path::Path::new("c.toml"),
+        )
+        .unwrap();
+        let mut picker = Picker::new(&config, false);
+        picker.check_keys(&keys);
+        let error = |name: &str| {
+            picker
+                .rows
+                .iter()
+                .find(|row| row.name == name)
+                .unwrap()
+                .console
+                .clone()
+                .err()
+        };
+        assert!(error("kvm").is_none());
+        assert!(error("clash").unwrap().contains("already uses ctrl-p"));
+        assert!(error("typo").unwrap().contains("invalid key"));
+
+        picker.filter = "kvm".into();
+        picker.state.select(Some(0));
+        let alt_o = KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT);
+        let shift_o = KeyEvent::new(KeyCode::Char('O'), KeyModifiers::SHIFT);
+        assert_eq!(picker.extra_command_for(alt_o), Some(0));
+        // A key that types text goes to the filter while it has the focus.
+        assert_eq!(picker.extra_command_for(shift_o), None);
+        picker.filtering = false;
+        assert_eq!(picker.extra_command_for(shift_o), Some(1));
     }
 
     #[test]

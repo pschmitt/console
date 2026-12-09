@@ -61,6 +61,7 @@ command = "ipmitool -I lanplus -H bmc-3.example.com -U admin -E sol activate"
 | `stop_command` | Run after the session ends or startup fails | |
 | `wait_for` | After `start_command`, wait until this accepts TCP connections: `host:port` or a URL (`https://kvm.example.com`) | |
 | `wait_timeout` | Seconds to wait for `wait_for` | `120` |
+| `extra_commands` | More commands the picker offers for the console (see [Extra commands](#extra-commands)) | |
 | `ssh` | An SSH session to the host, as its `ssh` view (see [SSH](#ssh)) | |
 
 The views of each type:
@@ -109,6 +110,44 @@ stop_command = 'if ssh -S ~/.ssh/console-workstation -O check jump.example.com; 
 For a PiKVM, point `start_command` at a local power-control script and set
 `wait_for` to its URL: Console waits (with a cancellable loading screen in the
 picker) until the PiKVM answers before it opens the session.
+
+### Extra commands
+
+`extra_commands` lists commands the picker offers for a console beside its
+views, for example to power the machine on or off. Each has a `name` (shown
+in the picker), a `command` and, optionally, a `key` that runs it from the
+picker directly. `Ctrl+K` (`commands` under `[tui.keys]`) opens a palette of
+the selected console's extra commands; its key hint shows only for a console
+that has some.
+
+```toml
+[consoles.lab-kvm]
+type = "pikvm"
+url = "https://kvm.example.com"
+password_command = "rbw get lab-kvm"
+
+[[consoles.lab-kvm.extra_commands]]
+name = "Power on"
+command = "kvm-power lab on"
+key = "alt-o"
+
+[[consoles.lab-kvm.extra_commands]]
+name = "Power off"
+command = "kvm-power lab off"
+```
+
+The commands run like the [lifecycle commands](#lifecycle-commands): `sh -c`,
+in the background, without terminal input or output, with `CONSOLE_NAME` set
+to the console's name (handy for `extra_commands` in `[defaults]`, which a
+console's own list replaces). The picker's status line shows them while they
+run and reports how they ended. They do not run under `console tui
+--read-only`.
+
+A `key` is written like the ones under `[tui.keys]`. It must not be one the
+picker uses itself (an action's key, Tab, Backspace, a bare `←` or `→`); a
+key that types a character (`P`) works only outside the filter, so prefer
+`alt-` or `ctrl-` chords. No two commands of a console share a name or a key.
+A console URI cannot set `extra_commands`.
 
 ### Graphical consoles (`vnc`, and the `vnc` view of `openstack` and `oci`)
 
@@ -372,5 +411,6 @@ next_view = ["f6"]
 
 The remaining action names are `back`, `up`, `down`, `first`, `last`,
 `filter`, `new_connection`, `refresh` (ask the discovery sources again,
-`ctrl-r` and `f5`), `global_search` (search every cloud login, `ctrl-o`), `help`, and `toggle_input`. Use a character, a named key such as
+`ctrl-r` and `f5`), `global_search` (search every cloud login, `ctrl-o`), `commands` (the
+palette of a console's [extra commands](#extra-commands), `ctrl-k`), `help`, and `toggle_input`. Use a character, a named key such as
 `up`, `esc` or `f5`, or a chord with `ctrl-`, `alt-`, or `shift-`.

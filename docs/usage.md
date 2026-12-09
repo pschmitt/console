@@ -146,6 +146,7 @@ to fill that list; it is refreshed whenever the search runs again.
 | `s` | Open its text view |
 | `Ctrl+P` | Focus the filter field below the host list |
 | `Ctrl+N` | Open a one-off connection |
+| `Ctrl+K` | Open the palette of the console's [extra commands](configuration.md#extra-commands) (`Enter` runs one); a command's own `key` runs it directly |
 | `q` outside the filter, `Esc` with an empty filter, `Ctrl+C` | Quit |
 | `Shift+Alt+Q` | Quit Console from the picker or a console view |
 | `?` | Show the current key bindings |
