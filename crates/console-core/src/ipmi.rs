@@ -100,31 +100,28 @@ impl Ipmi {
         self.command(&["sol", "activate"])
     }
 
-    /// Switch the machine on or off (gracefully: an ACPI soft-off), or ask
-    /// whether it is on. The status is `ipmitool`'s answer
-    /// (`Chassis Power is on`).
-    pub fn power(&self, action: Action) -> Result<Option<String>> {
+    /// Switch the machine on or off (gracefully: an ACPI soft-off).
+    pub fn power(&self, action: Action) -> Result<()> {
         let argument = match action {
             Action::On => "on",
             Action::Off => "soft",
-            Action::Status => "status",
         };
-        let output = self
+        let status = self
             .command(&["chassis", "power", argument])?
             .stdin(Stdio::null())
+            .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .output()
+            .status()
             .context("cannot run ipmitool")?;
-        if !output.status.success() {
+        if !status.success() {
             bail!(
                 "ipmitool chassis power {argument} failed (exit {})",
-                output
-                    .status
+                status
                     .code()
                     .map_or_else(|| "killed".into(), |c| c.to_string())
             );
         }
-        Ok((action == Action::Status).then(|| String::from_utf8_lossy(&output.stdout).into()))
+        Ok(())
     }
 }
 

@@ -260,6 +260,15 @@ pub fn spawn_extra(name: &str, extra: &ExtraCommand) -> Result<std::process::Chi
         .with_context(|| format!("cannot run {}", extra.name))
 }
 
+/// [`spawn_hook`], with stdout and stderr piped for the loading screen.
+pub fn spawn_hook_piped(field: &str, command: &str) -> Result<std::process::Child> {
+    background(command)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot run {field}"))
+}
+
 fn background(command: &str) -> Command {
     use std::os::unix::process::CommandExt as _;
     let mut out = Command::new("sh");

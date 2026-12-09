@@ -24,7 +24,7 @@ use super::keys::{Action, Keys};
 use super::{
     PICKER_BASE, PICKER_BORDER, PICKER_FOCUS, PICKER_GOLD, PICKER_MINT, PICKER_MUTED, PICKER_PANEL,
     PICKER_SELECTION, PICKER_TEXT, Screen, connection_label, is_interrupt, key_chip, rule_line,
-    server_lines,
+    server_lines, status_of,
 };
 
 /// How long a host stays selected before more is asked about it.
@@ -214,6 +214,9 @@ impl View<'_> {
                 }
                 spans.push(Span::raw(found.host.name.as_str()).bold());
                 spans.push(Span::raw(format!("  {from}")).fg(PICKER_MUTED));
+                if let Some((dot, colour, _)) = status_of(&found.host.details) {
+                    spans.push(Span::raw(format!("  {dot}")).fg(colour));
+                }
                 ListItem::new(Line::from(spans))
             });
             let items = List::new(items)

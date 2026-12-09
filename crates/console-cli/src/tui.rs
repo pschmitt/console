@@ -33,6 +33,7 @@ use ratatui::widgets::{
 
 mod keys;
 mod log;
+mod output;
 mod search;
 mod serial;
 use keys::{Action, Chord, Keys};
@@ -369,26 +370,37 @@ fn oci_serial(screen: &mut Screen, console: &Console, view: &View, keys: &Keys) 
     }
 }
 
-/// Run the start command of NAME behind the loading screen. Ctrl+C or Esc
-/// stops it (its whole process group) and goes back to the picker.
+/// Run the start command of NAME behind the loading screen, with what it
+/// prints in a box below. Ctrl+C or Esc stops it (its whole process group)
+/// and goes back to the picker. When it fails, its output stays on the
+/// screen until a key is pressed.
 fn run_hook(screen: &mut Screen, name: &str, field: &str, command: &str) -> Result<()> {
-    let mut child = crate::run::spawn_hook(field, command)?;
+    let mut child = crate::run::spawn_hook_piped(field, command)?;
+    let output = output::Output::follow(&mut child);
     let started = Instant::now();
     let heading = format!("Preparing {name}");
-    let step = if field == "stop_command" {
-        "running the stop command"
+    let (step, title) = if field == "stop_command" {
+        ("running the stop command", "stop command")
     } else {
-        "running the start command"
+        ("running the start command", "start command")
     };
     loop {
         if let Some(status) = child.try_wait()? {
-            return crate::run::hook_result(field, status);
+            let result = crate::run::hook_result(field, status);
+            if let Err(error) = &result {
+                // Let the readers catch up with the last lines.
+                thread::sleep(Duration::from_millis(50));
+                if !output.is_empty() {
+                    hold_failure(screen, &heading, &format!("{error:#}"), title, &output)?;
+                }
+            }
+            return result;
         }
         screen.terminal().draw(|frame| {
             let mut lines = loading_screen(&heading, step, started.elapsed(), "");
             lines.truncate(4);
             lines.push(Line::from("Ctrl+C or Esc cancels".dim()));
-            render_loading(frame, frame.area(), lines);
+            output::draw(frame, frame.area(), lines, title, &output);
         })?;
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
@@ -404,6 +416,33 @@ fn run_hook(screen: &mut Screen, name: &str, field: &str, command: &str) -> Resu
                 let _ = child.wait();
             }
             anyhow::bail!("{field} cancelled");
+        }
+    }
+}
+
+/// A failed command's ERROR above its OUTPUT, until a key is pressed.
+fn hold_failure(
+    screen: &mut Screen,
+    heading: &str,
+    error: &str,
+    title: &str,
+    output: &output::Output,
+) -> Result<()> {
+    loop {
+        screen.terminal().draw(|frame| {
+            let lines = vec![
+                Line::from(heading.to_string()).bold(),
+                Line::default(),
+                Line::from(error.to_string()).red(),
+                Line::from("Press a key to go back".dim()),
+            ];
+            output::draw(frame, frame.area(), lines, title, output);
+        })?;
+        if event::poll(Duration::from_millis(200))?
+            && let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            return Ok(());
         }
     }
 }
@@ -462,21 +501,21 @@ struct Cleanup {
 }
 
 /// What runs a background command: a process (`sh -c`), or a thread for a
-/// built-in power command, which answers with a status for the status line.
+/// built-in power command.
 enum Job {
     Child(std::process::Child),
     /// Empty once joined.
-    Thread(Option<thread::JoinHandle<Result<Option<String>>>>),
+    Thread(Option<thread::JoinHandle<Result<()>>>),
 }
 
 impl Cleanup {
     /// The outcome, once the command has ended.
-    fn poll(&mut self) -> Option<Result<Option<String>>> {
+    fn poll(&mut self) -> Option<Result<()>> {
         let field = self.command.as_deref().unwrap_or("stop_command");
         match &mut self.job {
             Job::Child(child) => match child.try_wait() {
                 Ok(None) => None,
-                Ok(Some(status)) => Some(crate::run::hook_result(field, status).map(|()| None)),
+                Ok(Some(status)) => Some(crate::run::hook_result(field, status)),
                 Err(error) => Some(Err(anyhow::anyhow!("{field}: {error}"))),
             },
             Job::Thread(slot) => {
@@ -676,6 +715,8 @@ const PICKER_BORDER: Color = Color::Rgb(84, 108, 123);
 const PICKER_FOCUS: Color = Color::Rgb(119, 207, 209);
 const PICKER_MINT: Color = Color::Rgb(172, 226, 200);
 const PICKER_GOLD: Color = Color::Rgb(242, 202, 136);
+const PICKER_RUNNING: Color = Color::Rgb(126, 211, 135);
+const PICKER_FAILED: Color = Color::Rgb(239, 113, 113);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum SplitAxis {
@@ -1640,21 +1681,32 @@ fn kind_colour(kind: Kind) -> Color {
 
 /// A dot, its colour and the state discovery reported, when it did.
 fn host_state(info: &Info) -> Option<(&'static str, Color, String)> {
-    let state = info
-        .details
+    status_of(&info.details)
+}
+
+/// The `Status` among DETAILS (what OpenStack or OCI report), upper-cased,
+/// with its dot and colour.
+fn status_of(details: &[(String, String)]) -> Option<(&'static str, Color, String)> {
+    let state = details
         .iter()
         .find(|(label, _)| label == "Status")?
         .1
         .to_uppercase();
-    let (dot, colour) = match state.as_str() {
-        "ACTIVE" | "RUNNING" => ("●", Color::Rgb(126, 211, 135)),
+    let (dot, colour) = state_style(&state);
+    Some((dot, colour, state))
+}
+
+/// The dot and colour of a server STATE: green when it runs, grey when it is
+/// stopped, red when it failed or is gone, gold on the way between.
+fn state_style(state: &str) -> (&'static str, Color) {
+    match state.to_uppercase().as_str() {
+        "ACTIVE" | "RUNNING" => ("●", PICKER_RUNNING),
         "SHUTOFF" | "STOPPED" | "SHELVED" | "SHELVED_OFFLOADED" | "SUSPENDED" | "PAUSED" => {
             ("○", PICKER_MUTED)
         }
-        "ERROR" | "FAILED" | "TERMINATED" => ("●", Color::Rgb(239, 113, 113)),
+        "ERROR" | "FAILED" | "TERMINATED" | "TERMINATING" | "DELETED" => ("●", PICKER_FAILED),
         _ => ("◐", PICKER_GOLD),
-    };
-    Some((dot, colour, state))
+    }
 }
 
 /// The "Server" part of the details pane.
@@ -1672,10 +1724,15 @@ fn server_lines(info: &Info, width: u16) -> Vec<Line<'_>> {
     [Line::default(), rule_line("Server", width, outdated)]
         .into_iter()
         .chain(details.map(|(label, value)| {
-            Line::from(vec![
-                Span::raw(format!(" {label:8} ")).fg(PICKER_MUTED),
-                Span::raw(value),
-            ])
+            let mut spans = vec![Span::raw(format!(" {label:8} ")).fg(PICKER_MUTED)];
+            if label == "Status" {
+                let (dot, colour) = state_style(value);
+                spans.push(Span::raw(format!("{dot} ")).fg(colour));
+                spans.push(Span::raw(value).fg(colour).bold());
+            } else {
+                spans.push(Span::raw(value));
+            }
+            Line::from(spans)
         }))
         .collect()
 }
@@ -1975,13 +2032,10 @@ pub fn pick(config: Config, read_only: bool, fullscreen: bool) -> Result<i32> {
             };
             match (outcome, &cleanup.command) {
                 (Err(error), _) => picker.status = format!("{}: {error:#}", cleanup.name),
-                (Ok(Some(answer)), Some(command)) => {
-                    picker.status = format!("{}: {command}: {answer}", cleanup.name);
-                }
-                (Ok(_), Some(command)) => {
+                (Ok(()), Some(command)) => {
                     picker.status = format!("{}: {command} done", cleanup.name);
                 }
-                (Ok(_), None) => {}
+                (Ok(()), None) => {}
             }
             false
         });
@@ -2492,6 +2546,29 @@ host = "10.9.9.9"
             std::path::Path::new("c.toml"),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn server_states_have_colours() {
+        assert_eq!(state_style("ACTIVE").1, PICKER_RUNNING);
+        assert_eq!(state_style("Running").1, PICKER_RUNNING);
+        assert_eq!(state_style("SHUTOFF").1, PICKER_MUTED);
+        assert_eq!(state_style("STOPPED").1, PICKER_MUTED);
+        assert_eq!(state_style("ERROR").1, PICKER_FAILED);
+        assert_eq!(state_style("PROVISIONING").1, PICKER_GOLD);
+        let details = vec![("Status".to_string(), "running".to_string())];
+        assert_eq!(status_of(&details).unwrap().2, "RUNNING");
+        let info = Info {
+            source: "prod".into(),
+            outdated: false,
+            details,
+        };
+        let line = server_lines(&info, 40)[2].clone();
+        assert!(
+            line.spans
+                .iter()
+                .any(|s| s.style.fg == Some(PICKER_RUNNING))
+        );
     }
 
     #[test]

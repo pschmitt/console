@@ -596,25 +596,23 @@ fn client(opts: &Options) -> Command {
     cmd
 }
 
-/// Start the server, stop it, or read its status (`ACTIVE`, `SHUTOFF`, ...)
-/// with `openstack server start|stop|show`. Blocks.
-pub fn power(opts: &Options, action: crate::power::Action) -> Result<Option<String>, Error> {
+/// Start the server or stop it (`openstack server start|stop`). Blocks.
+pub fn power(opts: &Options, action: crate::power::Action) -> Result<(), Error> {
     use crate::power::Action;
     opts.validate()?;
     let mut cmd = client(opts);
     match action {
         Action::On => cmd.args(["server", "start"]),
         Action::Off => cmd.args(["server", "stop"]),
-        Action::Status => cmd.args(["server", "show", "-f", "value", "-c", "status"]),
     };
     cmd.arg(&opts.server);
-    let out = run_cli(
+    run_cli(
         cmd,
         opts.cli_timeout,
         &AtomicBool::new(false),
         MAX_CLI_OUTPUT,
     )?;
-    Ok((action == Action::Status).then(|| String::from_utf8_lossy(&out).into_owned()))
+    Ok(())
 }
 
 /// The lines of NEXT that come after what PREV already showed: the console log
@@ -1341,28 +1339,20 @@ mod tests {
     }
 
     #[test]
-    fn power_runs_server_start_stop_and_show() {
+    fn power_runs_server_start_and_stop() {
         use crate::power::Action;
-        let cli = FakeCli::new("echo SHUTOFF");
+        let cli = FakeCli::new("true");
         let failing = FakeCli::new("echo 'No server with a name or ID of web-1' >&2; exit 1");
         let mut opts = cli.opts("web-1");
         opts.cloud = Some("prod".into());
         let _guard = script_lock();
-        assert_eq!(power(&opts, Action::On).unwrap(), None);
+        power(&opts, Action::On).unwrap();
         assert_eq!(
             cli.args(),
             ["--os-cloud", "prod", "server", "start", "web-1"]
         );
-        assert_eq!(power(&opts, Action::Off).unwrap(), None);
+        power(&opts, Action::Off).unwrap();
         assert_eq!(cli.args()[2..], ["server", "stop", "web-1"]);
-        assert_eq!(
-            power(&opts, Action::Status).unwrap().as_deref(),
-            Some("SHUTOFF\n")
-        );
-        assert_eq!(
-            cli.args()[2..],
-            ["server", "show", "-f", "value", "-c", "status", "web-1"]
-        );
         assert!(power(&failing.opts("web-1"), Action::On).is_err());
     }
 

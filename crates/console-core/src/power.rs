@@ -12,19 +12,16 @@ pub enum Action {
     On,
     /// Gracefully: OpenStack `server stop`, OCI `SOFTSTOP`, IPMI soft-off.
     Off,
-    /// Ask whether the machine is on.
-    Status,
 }
 
 impl Action {
-    pub const ALL: [Self; 3] = [Self::On, Self::Off, Self::Status];
+    pub const ALL: [Self; 2] = [Self::On, Self::Off];
 
     /// The name of its extra command.
     pub fn name(self) -> &'static str {
         match self {
             Self::On => "Power on",
             Self::Off => "Power off",
-            Self::Status => "Power status",
         }
     }
 }
@@ -45,16 +42,14 @@ pub struct Power {
 }
 
 impl Power {
-    /// Carry the command out. A status comes back as one short line of
-    /// text; anything else the provider prints is dropped.
-    pub fn run(&self) -> Result<Option<String>> {
-        let answer = match &self.machine {
+    /// Carry the command out.
+    pub fn run(&self) -> Result<()> {
+        match &self.machine {
             Machine::OpenStack(console) => crate::openstack::power(&console.options(), self.action)
-                .map_err(|error| anyhow!("{error}"))?,
-            Machine::Oci(options) => crate::oci::power(options, self.action)?,
-            Machine::Ipmi(ipmi) => ipmi.power(self.action)?,
-        };
-        Ok(answer.map(|text| status_line(&text)))
+                .map_err(|error| anyhow!("{error}")),
+            Machine::Oci(options) => crate::oci::power(options, self.action),
+            Machine::Ipmi(ipmi) => ipmi.power(self.action),
+        }
     }
 }
 
@@ -77,27 +72,4 @@ pub fn commands(machine: &Machine) -> Vec<ExtraCommand> {
             }),
         })
         .collect()
-}
-
-/// The first line of TEXT, if it is short and printable; a placeholder
-/// otherwise.
-fn status_line(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty());
-    match line {
-        Some(line) if line.len() <= 80 && !line.chars().any(char::is_control) => line.to_string(),
-        _ => "no answer".to_string(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_status_is_one_short_line() {
-        assert_eq!(status_line("\n  SHUTOFF \n"), "SHUTOFF");
-        assert_eq!(status_line("Chassis Power is on\n"), "Chassis Power is on");
-        assert_eq!(status_line(""), "no answer");
-        assert_eq!(status_line(&"x".repeat(200)), "no answer");
-    }
 }

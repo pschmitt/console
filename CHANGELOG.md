@@ -2,8 +2,10 @@
 
 ## Unreleased
 
+- The loading screen shows what the start command prints, in a box that follows its last lines, and keeps it on screen when the command fails.
+- Colour the server status (running, stopped, failed, in between) in the Details pane, and show its dot in the global search list too.
 - Add the `ipmi` console type: Serial over LAN through `ipmitool` (`host`, `port`, `username`, a password source, `interface`), and `ipmi://USER@BMC:PORT` URIs.
-- OpenStack, OCI and IPMI consoles get built-in extra commands: Power on, Power off (graceful) and Power status, whose answer the status line shows. `power_commands = false` leaves them out.
+- OpenStack, OCI and IPMI consoles get built-in extra commands: Power on and Power off (graceful). `power_commands = false` leaves them out.
 - Add `extra_commands`: named commands per console (power on, power off, …), run in the background from the picker, from a palette on `Ctrl+K` (`commands` in `[tui.keys]`) or with a key of their own.
 - Add `wait_for` and `wait_timeout`: after `start_command`, wait until a `host:port` or URL accepts connections (for a machine that was just powered on) before the session opens.
 - `console NAME` shows the start command, the `wait_for` wait and the stop command on the loading screen of the viewer instead of plain lines.

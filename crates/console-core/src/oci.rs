@@ -591,37 +591,25 @@ pub(crate) fn addresses(
     })
 }
 
-/// Start the instance OPTS names, stop it (`SOFTSTOP`: an ACPI shutdown),
-/// or read its lifecycle state (`RUNNING`, `STOPPED`, ...). Blocks.
-pub fn power(opts: &Options, action: crate::power::Action) -> Result<Option<String>> {
+/// Start the instance OPTS names, or stop it (`SOFTSTOP`: an ACPI
+/// shutdown). Blocks.
+pub fn power(opts: &Options, action: crate::power::Action) -> Result<()> {
     use crate::power::Action;
     let cli = OciCli::new(opts);
     let target = cli.resolve_instance(opts)?;
-    let id = format!("--instance-id={}", target.id);
-    let (what, args) = match action {
-        Action::On => (
-            "starting the instance",
-            vec!["compute", "instance", "action", &id, "--action=START"],
-        ),
-        Action::Off => (
-            "stopping the instance",
-            vec!["compute", "instance", "action", &id, "--action=SOFTSTOP"],
-        ),
-        Action::Status => (
-            "reading the instance state",
-            vec![
-                "compute",
-                "instance",
-                "get",
-                &id,
-                "--query",
-                "data.\"lifecycle-state\"",
-                "--raw-output",
-            ],
-        ),
+    let (what, verb) = match action {
+        Action::On => ("starting the instance", "START"),
+        Action::Off => ("stopping the instance", "SOFTSTOP"),
     };
-    let out = capture(cli.command(args), GET_TIMEOUT, cli.poll).map_err(|e| explain(what, e))?;
-    Ok((action == Action::Status).then(|| String::from_utf8_lossy(&out).into_owned()))
+    let args = [
+        "compute".to_string(),
+        "instance".to_string(),
+        "action".to_string(),
+        format!("--instance-id={}", target.id),
+        format!("--action={verb}"),
+    ];
+    capture(cli.command(args), GET_TIMEOUT, cli.poll).map_err(|e| explain(what, e))?;
+    Ok(())
 }
 
 /// `$XDG_CONFIG_HOME/oci`, else `~/.config/oci`.

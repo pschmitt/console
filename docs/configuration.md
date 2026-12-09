@@ -89,7 +89,9 @@ The start command must finish successfully before the view opens. If it
 fails, the stop command still runs so it can undo partial setup. Switching
 views with F6 keeps the same session. The stop command also runs when a
 session returns an error. In the picker, the start command runs behind a
-loading screen (Ctrl+C or Esc stops it), and the stop command runs in the
+loading screen (Ctrl+C or Esc stops it) that shows what it prints in a box
+following its last lines; when it fails, that stays on screen until a key
+is pressed (outside the TUI it is not shown). The stop command runs in the
 background while the picker is back: its status line says so, and reports
 a stop command that fails. A stop command still running when Console exits
 goes on. Terminating the console process can prevent cleanup. Keep credentials in files or credential helpers.
@@ -146,11 +148,9 @@ console's own list replaces). The picker's status line shows them while they
 run and reports how they ended. They do not run under `console tui
 --read-only`.
 
-`openstack`, `oci` and `ipmi` consoles also get built-in **Power on**,
-**Power off** and **Power status** commands. Power off is graceful
-(`openstack server stop`, OCI `SOFTSTOP`, `ipmitool chassis power soft`);
-Power status shows the answer in the status line (`SHUTOFF`, `RUNNING`,
-`Chassis Power is on`). A command of the console's own with the same name
+`openstack`, `oci` and `ipmi` consoles also get built-in **Power on** and
+**Power off** commands. Power off is graceful (`openstack server stop`, OCI
+`SOFTSTOP`, `ipmitool chassis power soft`). A command of the console's own with the same name
 replaces a built-in one (to give it a key, or to switch off hard), and
 `power_commands = false` leaves them out. They run with the console's
 credentials, like its views; the IPMI password goes to `ipmitool` in its

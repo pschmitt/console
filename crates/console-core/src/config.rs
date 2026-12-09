@@ -1247,11 +1247,7 @@ mod tests {
         // The console's own "Power off" replaces the built-in one.
         assert_eq!(
             names,
-            [
-                ("Power off", None),
-                ("Power on", Some(Action::On)),
-                ("Power status", Some(Action::Status)),
-            ]
+            [("Power off", None), ("Power on", Some(Action::On)),]
         );
 
         let quiet = parse(
@@ -1259,7 +1255,7 @@ mod tests {
              [consoles.db]\ntype = \"oci\"\n",
         );
         assert!(quiet.console("web").unwrap().extra_commands.is_empty());
-        assert_eq!(quiet.console("db").unwrap().extra_commands.len(), 3);
+        assert_eq!(quiet.console("db").unwrap().extra_commands.len(), 2);
 
         for bad in [
             "type = \"ipmi\"\npassword_command = \"x\"",
