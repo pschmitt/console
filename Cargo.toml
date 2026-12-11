@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/console-core", "crates/console-cli"]
-default-members = ["crates/console-core", "crates/console-cli"]
+members = ["crates/console-core", "crates/console-cli", "crates/terminal-graphics"]
+default-members = ["crates/console-core", "crates/console-cli", "crates/terminal-graphics"]
 
 [workspace.package]
 version = "0.1.0"
@@ -38,6 +38,7 @@ x509-cert = "0.2"
 zeroize = "1"
 zune-jpeg = "0.5"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+terminal-graphics = { path = "crates/terminal-graphics", version = "0.1.0" }
 console-core = { path = "crates/console-core", version = "0.1.0" }
 
 [profile.release]

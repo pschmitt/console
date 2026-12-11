@@ -10,7 +10,7 @@ repository.workspace = true
 [features]
 default = ["viewer"]
 # The in-terminal VNC viewer (Kitty graphics) and its ratatui pane.
-viewer = ["dep:ironrdp", "dep:ironrdp-tokio", "dep:ratatui", "dep:x509-cert", "dep:zune-jpeg"]
+viewer = ["dep:ironrdp", "dep:ironrdp-tokio", "dep:ratatui", "dep:terminal-graphics", "dep:x509-cert", "dep:zune-jpeg"]
 
 [dependencies]
 anyhow.workspace = true
@@ -23,6 +23,7 @@ ratatui = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+terminal-graphics = { workspace = true, optional = true }
 thiserror.workspace = true
 sha2.workspace = true
 tokio.workspace = true

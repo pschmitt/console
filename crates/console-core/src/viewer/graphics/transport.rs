@@ -556,15 +556,8 @@ pub fn append_passthrough(out: &mut Vec<u8>, bytes: &[u8]) {
     }
 }
 
-fn wrap(out: &mut impl Write, mut bytes: &[u8]) -> io::Result<()> {
-    out.write_all(b"\x1bPtmux;")?;
-    while let Some(escape) = bytes.iter().position(|&byte| byte == 0x1b) {
-        out.write_all(&bytes[..escape])?;
-        out.write_all(b"\x1b\x1b")?;
-        bytes = &bytes[escape + 1..];
-    }
-    out.write_all(bytes)?;
-    out.write_all(b"\x1b\\")
+fn wrap(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    terminal_graphics::kitty::write_passthrough(out, bytes)
 }
 
 fn trailing_cup(bytes: &[u8]) -> Option<(usize, u32, u32)> {

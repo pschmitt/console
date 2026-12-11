@@ -126,19 +126,13 @@ pub fn placeholder_glyph(image_id: u32, row: u16, col: u16) -> Option<String> {
     if row >= 128 || col >= 128 {
         return None;
     }
-    let mut glyph = String::from("\u{10eeee}");
-    glyph.push(DIACRITICS[row as usize]);
-    glyph.push(DIACRITICS[col as usize]);
+    let mut glyph = terminal_graphics::kitty::placeholder(row, col)?;
     glyph.push(DIACRITICS[(image_id >> 24) as usize]);
     Some(glyph)
 }
 
 pub fn placeholder_foreground(image_id: u32) -> (u8, u8, u8) {
-    (
-        (image_id >> 16) as u8,
-        (image_id >> 8) as u8,
-        image_id as u8,
-    )
+    terminal_graphics::kitty::foreground(image_id)
 }
 
 /// Place previously transmitted image data beneath terminal text.
