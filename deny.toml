@@ -44,6 +44,7 @@ exceptions = [
     # The crates of this workspace.
     { name = "console-core", allow = ["GPL-3.0-only"] },
     { name = "console-cli", allow = ["GPL-3.0-only"] },
+    { name = "terminal-graphics", allow = ["GPL-3.0-only"] },
     { name = "ring", allow = ["OpenSSL", "MIT", "ISC"] },
 ]
 
