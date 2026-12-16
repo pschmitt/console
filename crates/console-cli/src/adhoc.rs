@@ -8,6 +8,21 @@ use zeroize::Zeroizing;
 
 use crate::OpenArgs;
 
+/// The device in `scrcpy:SERIAL` or `adb:SERIAL`, the short form of an
+/// ad-hoc Android console (the serial may itself hold a colon:
+/// `scrcpy:10.0.0.5:5555`).
+pub fn device_target(target: &str) -> Option<&str> {
+    ["scrcpy:", "adb:"]
+        .iter()
+        .find_map(|prefix| target.strip_prefix(prefix))
+        .filter(|serial| !serial.is_empty() && !serial.starts_with("//"))
+}
+
+/// Is TARGET written out, not the name of a configured console?
+pub fn is_adhoc(target: &str) -> bool {
+    target.contains("://") || device_target(target).is_some()
+}
+
 /// The console TARGET stands for, with the settings of ARGS applied.
 pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console> {
     let mut overrides = settings(&args.options)?;
@@ -20,6 +35,8 @@ pub fn resolve(config: &Config, target: &str, args: &OpenArgs) -> Result<Console
             },
             entry_for(kind, target)?,
         )
+    } else if let Some(serial) = device_target(target) {
+        (serial.to_string(), entry_for(Kind::Scrcpy, serial)?)
     } else if target.contains("://") {
         from_uri(target, &mut overrides)?
     } else {
@@ -89,12 +106,13 @@ fn entry_for(kind: Kind, target: &str) -> Result<Entry> {
         Kind::Openstack => e.server = Some(target.to_string()),
         Kind::Oci => e.instance = Some(target.to_string()),
         Kind::Command => e.command = Some(target.to_string()),
+        Kind::Scrcpy => e.serial = Some(target.to_string()),
     }
     Ok(e)
 }
 
 /// `vnc://[USER[:PASSWORD]@]HOST[:PORT]`, `openstack://SERVER?cloud=prod`,
-/// `oci://INSTANCE?profile=prod`; query parameters are settings.
+/// `oci://INSTANCE?profile=prod`, `scrcpy://SERIAL?max_size=800`; query parameters are settings.
 fn from_uri(uri: &str, overrides: &mut Entry) -> Result<(String, Entry)> {
     let url = url::Url::parse(uri).context("invalid console URI")?;
     let kind: Kind = url.scheme().parse()?;
@@ -121,6 +139,15 @@ fn from_uri(uri: &str, overrides: &mut Entry) -> Result<(String, Entry)> {
         );
     }
     let mut entry = entry_for(kind, host)?;
+    if kind == Kind::Scrcpy {
+        // `scrcpy://10.0.0.5:5555`: the port belongs to the adb serial.
+        if let Some(port) = url.port() {
+            entry.serial = Some(format!("{host}:{port}"));
+        }
+        let pairs: Vec<String> = url.query_pairs().map(|(k, v)| format!("{k}={v}")).collect();
+        *overrides = settings(&pairs)?.with_defaults(overrides);
+        return Ok((entry.serial.clone().unwrap_or_default(), entry));
+    }
     if !url.username().is_empty() {
         entry.username = Some(url.username().to_string());
     }
@@ -183,6 +210,61 @@ mod tests {
             target: Some(target.into()),
             ..OpenArgs::default()
         }
+    }
+
+    fn scrcpy_options(console: &Console) -> console_core::scrcpy::Options {
+        let view = console.view(Some(ViewKind::Vnc)).unwrap();
+        let Target::Vnc(endpoint) = &view.target else {
+            panic!("{:?}", view.target);
+        };
+        let VncSource::Scrcpy(options) = &endpoint.source else {
+            panic!("{:?}", endpoint.source);
+        };
+        options.clone()
+    }
+
+    #[test]
+    fn android_devices_are_opened_by_serial_in_every_ad_hoc_form() {
+        let config = Config::default();
+        for target in [
+            "scrcpy:R58M123",
+            "adb:R58M123",
+            "scrcpy://R58M123",
+            "adb://R58M123",
+        ] {
+            assert!(is_adhoc(target), "{target}");
+            let console = resolve(&config, target, &OpenArgs::default()).unwrap();
+            assert_eq!(console.kind, Kind::Scrcpy, "{target}");
+            assert_eq!(scrcpy_options(&console).serial.as_deref(), Some("R58M123"));
+        }
+        // A wireless device's serial holds a colon.
+        let console = resolve(&config, "scrcpy:10.0.0.5:5555", &OpenArgs::default()).unwrap();
+        assert_eq!(
+            scrcpy_options(&console).serial.as_deref(),
+            Some("10.0.0.5:5555")
+        );
+        let console = resolve(&config, "scrcpy://10.0.0.5:5555", &OpenArgs::default()).unwrap();
+        assert_eq!(
+            scrcpy_options(&console).serial.as_deref(),
+            Some("10.0.0.5:5555")
+        );
+        // Settings in the query, and --type.
+        let console = resolve(
+            &config,
+            "scrcpy://R58M123?max_size=640&adb_server=10.0.0.2:5037",
+            &OpenArgs::default(),
+        )
+        .unwrap();
+        let options = scrcpy_options(&console);
+        assert_eq!(options.max_size, Some(640));
+        assert_eq!(options.adb_server, "10.0.0.2:5037");
+        let mut typed = args("R58M123");
+        typed.kind = Some(Kind::Scrcpy);
+        let console = resolve(&config, "R58M123", &typed).unwrap();
+        assert_eq!(scrcpy_options(&console).serial.as_deref(), Some("R58M123"));
+        // A configured console called like the prefix is not hijacked.
+        assert!(!is_adhoc("scrcpy"));
+        assert!(!is_adhoc("scrcpy:"));
     }
 
     #[test]

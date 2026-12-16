@@ -9,6 +9,7 @@
 //! * [`serial`] and [`oci`] run text consoles on the current terminal;
 //! * [`viewer`] (feature `viewer`) shows a graphical console in a ratatui
 //!   pane with the Kitty graphics protocol;
+//! * [`scrcpy`] shows an Android device's screen through adb and scrcpy;
 //! * [`vnc`] is the RFB client underneath.
 //!
 //! The RFB client and the Kitty renderer are adapted from desktui and
@@ -24,6 +25,7 @@ pub mod openstack;
 pub mod pikvm;
 pub mod power;
 pub mod progress;
+pub mod scrcpy;
 pub mod search;
 pub mod serial;
 pub mod ssh;

@@ -94,6 +94,8 @@ pub enum VncSource {
     /// The graphical console of an OCI instance, reached through a private
     /// Unix socket that an `ssh` tunnel listens on.
     Oci(OciConsole),
+    /// An Android device's screen, through the adb server and scrcpy.
+    Scrcpy(crate::scrcpy::Options),
 }
 
 /// A direct VNC endpoint, independent of any cloud provider: a host and port
@@ -333,9 +335,11 @@ impl VncEndpoint {
             VncSource::Direct(d) => !d.is_local(),
             VncSource::OpenStack(o) => o.allow_insecure,
             // A private Unix socket, then SSH through the provider's bastion.
-            VncSource::Oci(_) | VncSource::PiKvm(_) | VncSource::Bmc(_) | VncSource::Rdp(_) => {
-                false
-            }
+            VncSource::Oci(_)
+            | VncSource::PiKvm(_)
+            | VncSource::Bmc(_)
+            | VncSource::Rdp(_)
+            | VncSource::Scrcpy(_) => false,
         }
     }
 
@@ -347,6 +351,7 @@ impl VncEndpoint {
             VncSource::Rdp(rdp) => format!("connecting to the RDP desktop at {}", rdp.host),
             VncSource::PiKvm(p) => format!("connecting to the PiKVM at {}", p.host),
             VncSource::Bmc(b) => format!("connecting to the BMC at {}", b.host),
+            VncSource::Scrcpy(o) => format!("connecting to {} through adb", o.label()),
             VncSource::Oci(_) => {
                 "requesting an OCI console connection (this can take a minute)".into()
             }

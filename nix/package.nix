@@ -7,6 +7,10 @@
   makeWrapper,
   openssh,
   ipmitool,
+  # The jar the scrcpy consoles push to the device; its version has to match.
+  scrcpy,
+  # openh264 builds Cisco's decoder from source: a C++ compiler and nasm.
+  nasm,
 }:
 let
   cargoToml = lib.importTOML ../Cargo.toml;
@@ -27,6 +31,7 @@ let
     pname = "console";
     inherit version src;
     strictDeps = true;
+    nativeBuildInputs = [ nasm ];
     cargoExtraArgs = "--locked";
   };
   # The dependencies, built once: source changes reuse them.
@@ -39,6 +44,7 @@ craneLib.buildPackage (
     nativeBuildInputs = [
       installShellFiles
       makeWrapper
+      nasm
     ];
     # The unit tests run here, reusing the built dependencies.
     doCheck = true;
@@ -48,12 +54,18 @@ craneLib.buildPackage (
     postInstall = ''
       # The OCI consoles run ssh, the IPMI ones ipmitool; the user's own
       # come first.
-      wrapProgram $out/bin/console --suffix PATH : ${
-        lib.makeBinPath [
-          openssh
-          ipmitool
-        ]
-      }
+      # The scrcpy consoles push scrcpy's own server, which only works with
+      # the version it belongs to: the wrapper names both (the configuration
+      # can still set server_jar and server_version).
+      wrapProgram $out/bin/console \
+        --set-default CONSOLE_SCRCPY_SERVER ${scrcpy}/share/scrcpy/scrcpy-server \
+        --set-default CONSOLE_SCRCPY_VERSION ${scrcpy.version} \
+        --suffix PATH : ${
+          lib.makeBinPath [
+            openssh
+            ipmitool
+          ]
+        }
     ''
     + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
       for shell in bash zsh fish; do

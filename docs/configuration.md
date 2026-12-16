@@ -333,6 +333,32 @@ BMC, and a different one later is refused: delete the line when a BMC really
 got a new certificate. A console of this type has no `ssh` view of its own
 host (`host` is the BMC): set `host` in its `ssh` section to give it one.
 
+### `scrcpy`
+
+| Setting | | Default |
+| --- | --- | --- |
+| `serial` | The adb serial (`console devices`); the only attached device when not set | |
+| `adb_server` | `HOST:PORT` of the adb server | `127.0.0.1:5037` |
+| `server_jar` | The scrcpy server jar | `$CONSOLE_SCRCPY_SERVER`, else a well-known path |
+| `server_version` | The version of the scrcpy that jar belongs to | `$CONSOLE_SCRCPY_VERSION` |
+| `max_size` | The longer side of the picture, in pixels | `1024` |
+| `bit_rate` | Video bit rate, bits per second | scrcpy's |
+| `max_fps` | Frame rate limit | scrcpy's |
+| `clipboard` | Keep the device clipboard and the viewer's in step | `false` |
+| `view_only` | Start without sending input (`Ctrl+T` toggles) | `false` |
+
+The type may also be written `adb`. The `vnc` view is the device's screen
+(see [the scrcpy provider](providers.md#scrcpy-alias-adb)); there is no
+password.
+
+```toml
+[consoles.phone]
+type = "scrcpy"
+serial = "R58M123ABC"
+max_size = 1280
+clipboard = true
+```
+
 ### SSH
 
 A console of type `ssh` is an SSH session. Every other console can have one

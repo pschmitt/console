@@ -98,6 +98,9 @@
               statix
               deadnix
               openssh
+              # openh264 (the scrcpy H.264 decoder) is built from source.
+              nasm
+              scrcpy
             ];
           };
         }

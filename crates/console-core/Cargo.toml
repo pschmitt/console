@@ -10,6 +10,10 @@ repository.workspace = true
 [features]
 default = ["viewer"]
 # The in-terminal VNC viewer (Kitty graphics) and its ratatui pane.
+# H.264 decoding for the scrcpy backend (Cisco's OpenH264, built from source by
+# the openh264 crate, which needs a C compiler and nasm). Without it a scrcpy
+# console is configured but cannot connect.
+h264 = ["dep:openh264"]
 viewer = ["dep:ironrdp", "dep:ironrdp-tokio", "dep:ratatui", "dep:terminal-graphics", "dep:x509-cert", "dep:zune-jpeg"]
 
 [dependencies]
@@ -19,6 +23,7 @@ futures-util.workspace = true
 ironrdp = { workspace = true, optional = true }
 ironrdp-tokio = { workspace = true, optional = true }
 libc.workspace = true
+openh264 = { workspace = true, optional = true }
 ratatui = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true

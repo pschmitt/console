@@ -449,6 +449,19 @@ async fn run(endpoint: VncEndpoint, shared: &Shared, mut rx: mpsc::Receiver<Inpu
                     }
                 }
             }
+            VncSource::Scrcpy(opts) => {
+                let (steps, mut step) = mpsc::unbounded_channel::<String>();
+                let device = crate::scrcpy::connect(opts, |s| {
+                    let _ = steps.send(s.to_string());
+                });
+                tokio::pin!(device);
+                loop {
+                    tokio::select! {
+                        r = &mut device => break r.map(Live::Scrcpy).map_err(|e| format!("{e:#}")),
+                        Some(s) = step.recv() => shared.push(shared.status(s)).await,
+                    }
+                }
+            }
             VncSource::OpenStack(console) => {
                 // A fresh token every time; the client and the WebSocket
                 // handshake are cancelled by dropping this future.
@@ -514,6 +527,7 @@ enum Live {
     PiKvm(crate::pikvm::PiKvm),
     Bmc(crate::bmc::Bmc),
     Rdp(crate::rdp::Rdp),
+    Scrcpy(crate::scrcpy::Scrcpy),
 }
 
 impl Backend for Live {
@@ -523,6 +537,7 @@ impl Backend for Live {
             Live::PiKvm(b) => b.recv().await,
             Live::Bmc(b) => b.recv().await,
             Live::Rdp(b) => b.recv().await,
+            Live::Scrcpy(b) => b.recv().await,
         }
     }
 
@@ -532,6 +547,7 @@ impl Backend for Live {
             Live::PiKvm(b) => b.send(input).await,
             Live::Bmc(b) => b.send(input).await,
             Live::Rdp(b) => b.send(input).await,
+            Live::Scrcpy(b) => b.send(input).await,
         }
     }
 
@@ -541,6 +557,7 @@ impl Backend for Live {
             Live::PiKvm(b) => b.resolution().await,
             Live::Bmc(b) => b.resolution().await,
             Live::Rdp(b) => b.resolution().await,
+            Live::Scrcpy(b) => b.resolution().await,
         }
     }
 
@@ -550,6 +567,7 @@ impl Backend for Live {
             Live::PiKvm(b) => b.name().await,
             Live::Bmc(b) => b.name().await,
             Live::Rdp(b) => b.name().await,
+            Live::Scrcpy(b) => b.name().await,
         }
     }
 
@@ -559,6 +577,7 @@ impl Backend for Live {
             Live::PiKvm(b) => b.close().await,
             Live::Bmc(b) => b.close().await,
             Live::Rdp(b) => b.close().await,
+            Live::Scrcpy(b) => b.close().await,
         }
     }
 }

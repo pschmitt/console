@@ -48,6 +48,9 @@ enum Cmd {
     Ls(LsArgs),
     /// Pick a console from a list (the default without a target)
     Tui(TuiArgs),
+    /// List the Android devices the adb server knows (open one with
+    /// `console scrcpy:SERIAL`)
+    Devices(DevicesArgs),
     /// Print shell completions
     Completions {
         #[arg(value_enum)]
@@ -60,7 +63,8 @@ struct OpenArgs {
     /// A console of the configuration; with --type, the host, server,
     /// instance or command; or a URI: vnc://[USER@]HOST[:PORT],
     /// rdp://[USER@]HOST[:PORT], openstack://SERVER?cloud=NAME,
-    /// oci://INSTANCE?profile=NAME
+    /// oci://INSTANCE?profile=NAME, scrcpy://SERIAL (an Android device
+    /// through adb; also scrcpy:SERIAL)
     #[arg(add = ArgValueCompleter::new(complete_names))]
     target: Option<String>,
     /// Never send keyboard or mouse input
@@ -147,6 +151,17 @@ impl OpenArgs {
         .into_iter()
         .find_map(|(set, view)| set.then_some(view))
     }
+}
+
+#[derive(Args, Debug)]
+struct DevicesArgs {
+    /// The adb server, HOST:PORT (default: $ANDROID_ADB_SERVER_ADDRESS and
+    /// $ANDROID_ADB_SERVER_PORT, else 127.0.0.1:5037)
+    #[arg(long, value_name = "HOST:PORT")]
+    adb_server: Option<String>,
+    /// Serials only, one per line
+    #[arg(long)]
+    names: bool,
 }
 
 #[derive(Args, Debug)]
@@ -251,6 +266,7 @@ fn main() -> ExitCode {
         Some(Cmd::Open(args)) => open(config, &args),
         Some(Cmd::Ls(args)) => ls(config, &args),
         Some(Cmd::Tui(args)) => pick(config, &args.project, args.read_only, &args.display),
+        Some(Cmd::Devices(args)) => devices(&args).map(|()| 0),
         Some(Cmd::Completions { shell }) => completions(shell).map(|()| 0),
         None if cli.open.target.is_some() && cli.project.os_project.is_some() => Err(
             anyhow::anyhow!("--os-project lists a project in the picker: give no target"),
@@ -298,7 +314,7 @@ fn resolve(
             "console: warning: --password is visible to other users; prefer --password-file, --password-command or CONSOLE_PASSWORD"
         );
     }
-    let config = if args.kind.is_some() || target.contains("://") {
+    let config = if args.kind.is_some() || adhoc::is_adhoc(target) {
         // Defaults still apply to an ad-hoc console.
         Config::load(config_path).unwrap_or_default()
     } else {
@@ -316,6 +332,9 @@ fn resolve(
     let console = adhoc::resolve(&config, target, args)?;
     Ok((console, config.tui))
 }
+
+/// A completion must not wait long for an adb server that is not there.
+const ADB_COMPLETION_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(800);
 
 const COMPLETION_ENV: &str = "CONSOLE_COMPLETE";
 
@@ -411,6 +430,9 @@ impl CompletionContext {
     fn kind(&self) -> Option<Kind> {
         self.kind.or_else(|| {
             let target = self.target.as_deref()?;
+            if adhoc::device_target(target).is_some() {
+                return Some(Kind::Scrcpy);
+            }
             if let Some((scheme, _)) = target.split_once("://") {
                 return scheme.parse().ok();
             }
@@ -442,6 +464,20 @@ fn complete_names(prefix: &std::ffi::OsStr) -> Vec<CompletionCandidate> {
         return Vec::new();
     };
     let context = CompletionContext::read();
+    if context.kind == Some(Kind::Scrcpy) {
+        // The attached devices, with their models.
+        let server = console_core::scrcpy::adb::default_server();
+        let found = console_core::scrcpy::devices_blocking(&server, ADB_COMPLETION_TIMEOUT);
+        return found
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|device| device.serial.starts_with(prefix))
+            .map(|device| {
+                let help = device.model.unwrap_or(device.state);
+                CompletionCandidate::new(device.serial).help(Some(help.into()))
+            })
+            .collect();
+    }
     if context.kind.is_some() {
         return Vec::new();
     }
@@ -675,6 +711,40 @@ fn open(config: Option<&Path>, args: &OpenArgs) -> Result<i32> {
     )
 }
 
+/// How long the adb server gets to list its devices.
+const ADB_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The attached Android devices.
+fn devices(args: &DevicesArgs) -> Result<()> {
+    let server = args
+        .adb_server
+        .clone()
+        .unwrap_or_else(console_core::scrcpy::adb::default_server);
+    let devices = console_core::scrcpy::devices_blocking(&server, ADB_TIMEOUT)?;
+    if args.names {
+        for device in &devices {
+            println!("{}", device.serial);
+        }
+        return Ok(());
+    }
+    let width = devices
+        .iter()
+        .map(|d| d.serial.len())
+        .max()
+        .unwrap_or(6)
+        .max(6);
+    println!("{:width$}  {:12}  MODEL", "SERIAL", "STATE");
+    for device in &devices {
+        println!(
+            "{:width$}  {:12}  {}",
+            device.serial,
+            device.state,
+            device.model.as_deref().unwrap_or("")
+        );
+    }
+    Ok(())
+}
+
 fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
     let config = Config::load(config)?;
     let config = if args.refresh {
@@ -752,6 +822,7 @@ fn ls(config: Option<&Path>, args: &LsArgs) -> Result<i32> {
                     .iter()
                     .map(|v| match (c.kind, v.kind) {
                         (Kind::Pikvm, ViewKind::Vnc) => "mjpeg",
+                        (Kind::Scrcpy, ViewKind::Vnc) => "screen",
                         (_, kind) => kind.as_str(),
                     })
                     .collect::<Vec<_>>()

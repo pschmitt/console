@@ -36,7 +36,15 @@ fn complete_with(shell: &str, env: &[(&str, &str)], words: &[&str], index: usize
 #[test]
 fn provider_types_complete_without_a_config_file() {
     let names = complete(&["--type", ""], 2);
-    for provider in ["command", "oci", "openstack", "pikvm", "rdp", "vnc"] {
+    for provider in [
+        "command",
+        "oci",
+        "openstack",
+        "pikvm",
+        "rdp",
+        "scrcpy",
+        "vnc",
+    ] {
         assert!(names.iter().any(|name| name == provider), "{names:?}");
     }
 }
@@ -169,4 +177,51 @@ fn os_project_completes_the_projects_of_the_last_search() {
         ["lab", "intern"]
     );
     assert_eq!(names(Some("prod"), &["--os-project", ""]), ["infra", "lab"]);
+}
+
+/// An adb server that lists one device to every client, for as long as the
+/// test runs. Returns the address the adb client variables name.
+fn fake_adb_server() -> [(&'static str, String); 2] {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = [0u8; 64];
+            let _ = stream.read(&mut request);
+            let body = "SER123 device product:x model:Pixel_8 device:y transport_id:1\n";
+            let _ = stream.write_all(format!("OKAY{:04x}{body}", body.len()).as_bytes());
+        }
+    });
+    [
+        ("ANDROID_ADB_SERVER_ADDRESS", "127.0.0.1".to_string()),
+        ("ANDROID_ADB_SERVER_PORT", port.to_string()),
+    ]
+}
+
+#[test]
+fn android_serials_complete_from_the_adb_server() {
+    let env = fake_adb_server();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let names = complete_with("bash", &env, &["--type", "scrcpy", "SER"], 3);
+    assert_eq!(names, ["SER123"]);
+}
+
+#[test]
+fn devices_lists_what_the_adb_server_knows() {
+    let env = fake_adb_server();
+    let out = Command::new(env!("CARGO_BIN_EXE_console"))
+        .envs(env.iter().map(|(k, v)| (*k, v.as_str())))
+        .arg("devices")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("SERIAL"), "{text}");
+    assert!(text.contains("SER123") && text.contains("device") && text.contains("Pixel_8"));
 }

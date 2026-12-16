@@ -20,6 +20,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 ironrdp = { version = "0.17", default-features = false, features = ["cliprdr", "connector", "core", "displaycontrol", "dvc", "graphics", "pdu", "session", "svc"] }
 ironrdp-tokio = "0.10"
 libc = "0.2"
+openh264 = "0.9"
 ratatui = "0.30"
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }

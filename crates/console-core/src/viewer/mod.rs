@@ -305,7 +305,11 @@ impl Viewer {
 
     pub fn clipboard_enabled(&self) -> bool {
         !self.endpoint.read_only
-            && matches!(&self.endpoint.source, VncSource::Rdp(rdp) if rdp.clipboard)
+            && match &self.endpoint.source {
+                VncSource::Rdp(rdp) => rdp.clipboard,
+                VncSource::Scrcpy(scrcpy) => scrcpy.clipboard,
+                _ => false,
+            }
     }
 
     /// Submit text from an explicit terminal paste.

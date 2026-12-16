@@ -67,10 +67,13 @@ pub enum Kind {
     Ssh,
     /// A BMC: Serial over LAN and power control through `ipmitool`.
     Ipmi,
+    /// An Android device's screen, through the adb server and scrcpy.
+    #[serde(alias = "adb")]
+    Scrcpy,
 }
 
 impl Kind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Vnc,
         Self::Rdp,
         Self::Pikvm,
@@ -79,6 +82,7 @@ impl Kind {
         Self::Command,
         Self::Ssh,
         Self::Ipmi,
+        Self::Scrcpy,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -91,12 +95,13 @@ impl Kind {
             Self::Command => "command",
             Self::Ssh => "ssh",
             Self::Ipmi => "ipmi",
+            Self::Scrcpy => "scrcpy",
         }
     }
 
     fn default_views(self) -> &'static [ViewKind] {
         match self {
-            Self::Vnc | Self::Pikvm => &[ViewKind::Vnc],
+            Self::Vnc | Self::Pikvm | Self::Scrcpy => &[ViewKind::Vnc],
             Self::Rdp => &[ViewKind::Rdp],
             Self::Openstack => &[ViewKind::Auto, ViewKind::Vnc],
             Self::Oci => &[ViewKind::Serial, ViewKind::Vnc],
@@ -110,7 +115,7 @@ impl Kind {
     /// `ssh` view.
     pub fn views(self) -> &'static [ViewKind] {
         match self {
-            Self::Vnc | Self::Pikvm => &[ViewKind::Vnc, ViewKind::Ssh],
+            Self::Vnc | Self::Pikvm | Self::Scrcpy => &[ViewKind::Vnc, ViewKind::Ssh],
             Self::Rdp => &[ViewKind::Rdp, ViewKind::Ssh],
             Self::Openstack => &[
                 ViewKind::Auto,
@@ -140,8 +145,9 @@ impl std::str::FromStr for Kind {
             "command" => Self::Command,
             "ssh" => Self::Ssh,
             "ipmi" => Self::Ipmi,
+            "scrcpy" | "adb" => Self::Scrcpy,
             _ => bail!(
-                "unknown console type \"{s}\": use vnc, rdp, pikvm, openstack, oci, command, ssh or ipmi"
+                "unknown console type \"{s}\": use vnc, rdp, pikvm, openstack, oci, command, ssh, ipmi or scrcpy"
             ),
         })
     }
@@ -292,6 +298,20 @@ pub struct Entry {
     // Command.
     pub command: Option<String>,
 
+    // Android (scrcpy).
+    /// The adb serial; the only attached device when not set.
+    pub serial: Option<String>,
+    /// `HOST:PORT` of the adb server (127.0.0.1:5037 by default).
+    pub adb_server: Option<String>,
+    /// The scrcpy server jar, which has to match `server_version`.
+    pub server_jar: Option<String>,
+    pub server_version: Option<String>,
+    /// The longer side of the picture, in pixels (1024 by default).
+    pub max_size: Option<u32>,
+    /// Video bit rate, bits per second.
+    pub bit_rate: Option<u32>,
+    pub max_fps: Option<u32>,
+
     // IPMI.
     /// `lanplus` (IPMI 2.0, the default) or `lan`.
     pub interface: Option<String>,
@@ -333,10 +353,10 @@ macro_rules! entry_fields {
             username: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ssh, Kind::Ipmi]),
             password_file: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ipmi]),
             password_command: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Ipmi]),
-            view_only: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
+            view_only: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm, Kind::Scrcpy]),
             quality: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
             compression: Some(&[Kind::Vnc, Kind::Openstack, Kind::Oci]),
-            clipboard: Some(&[Kind::Rdp]),
+            clipboard: Some(&[Kind::Rdp, Kind::Scrcpy]),
             resize_remote: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci]),
             keymap: Some(&[Kind::Rdp, Kind::Vnc, Kind::Openstack, Kind::Oci, Kind::Pikvm]),
             server: Some(&[Kind::Openstack]),
@@ -357,6 +377,13 @@ macro_rules! entry_fields {
             keep: Some(&[Kind::Oci]),
             close_others: Some(&[Kind::Oci]),
             command: Some(&[Kind::Command]),
+            serial: Some(&[Kind::Scrcpy]),
+            adb_server: Some(&[Kind::Scrcpy]),
+            server_jar: Some(&[Kind::Scrcpy]),
+            server_version: Some(&[Kind::Scrcpy]),
+            max_size: Some(&[Kind::Scrcpy]),
+            bit_rate: Some(&[Kind::Scrcpy]),
+            max_fps: Some(&[Kind::Scrcpy]),
             interface: Some(&[Kind::Ipmi]),
             cipher_suite: Some(&[Kind::Ipmi]),
         }
@@ -458,7 +485,7 @@ impl Entry {
     /// stands in for the server or instance when the entry does not name it.
     pub fn resolve(&self, name: &str, defaults: &Entry) -> Result<Console> {
         let kind = self.kind.context(
-            "\"type\" is missing (vnc, rdp, pikvm, openstack, oci, command, ssh or ipmi)",
+            "\"type\" is missing (vnc, rdp, pikvm, openstack, oci, command, ssh, ipmi or scrcpy)",
         )?;
         let foreign = self.foreign_fields(kind);
         if !foreign.is_empty() {
@@ -533,7 +560,9 @@ impl Entry {
             let target = match (kind, view) {
                 (_, ViewKind::Ssh) => Target::Ssh(Box::new(e.ssh_target(kind, name)?)),
                 (Kind::Rdp, _) => Target::Rdp(e.vnc_endpoint(kind, name, read_only)?),
-                (Kind::Vnc | Kind::Pikvm, _) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
+                (Kind::Vnc | Kind::Pikvm | Kind::Scrcpy, _) => {
+                    Target::Vnc(e.vnc_endpoint(kind, name, read_only)?)
+                }
                 (_, ViewKind::Vnc) => Target::Vnc(e.vnc_endpoint(kind, name, read_only)?),
                 (Kind::Openstack, mode) => Target::OpenstackSerial {
                     console: e.openstack(name)?,
@@ -619,6 +648,31 @@ impl Entry {
             trust,
             known_bmcs: None,
         })
+    }
+
+    /// The device of a scrcpy console.
+    fn scrcpy(&self) -> Result<crate::scrcpy::Options> {
+        let number = |what: &str, v: Option<u32>| -> Result<Option<u16>> {
+            v.map(|n| {
+                u16::try_from(n)
+                    .ok()
+                    .filter(|n| *n != 0)
+                    .with_context(|| format!("{what} must be between 1 and 65535"))
+            })
+            .transpose()
+        };
+        let mut options = crate::scrcpy::Options::new(self.serial.clone());
+        if let Some(server) = &self.adb_server {
+            options.adb_server.clone_from(server);
+        }
+        options.server_jar = self.server_jar.as_deref().map(|p| expand(p).into());
+        options.server_version.clone_from(&self.server_version);
+        options.max_size = number("max_size", self.max_size)?;
+        options.max_fps = number("max_fps", self.max_fps)?;
+        options.bit_rate = self.bit_rate;
+        options.clipboard = self.clipboard.unwrap_or(false);
+        options.validate()?;
+        Ok(options)
     }
 
     fn ipmi(&self) -> Result<crate::ipmi::Ipmi> {
@@ -734,7 +788,7 @@ impl Entry {
                 None,
             ),
             // The host of an IPMI console is its BMC, not the machine.
-            Kind::Command | Kind::Ipmi => (None, None),
+            Kind::Command | Kind::Ipmi | Kind::Scrcpy => (None, None),
         };
         SshTarget::new(
             name,
@@ -836,6 +890,7 @@ impl Entry {
                 }
                 VncSource::Rdp(self.rdp_endpoint()?)
             }
+            Kind::Scrcpy => VncSource::Scrcpy(self.scrcpy()?),
             Kind::Command => bail!("a command console has no graphical view"),
             Kind::Ssh => bail!("an ssh console has no graphical view"),
             Kind::Ipmi => {
@@ -1603,6 +1658,36 @@ mod tests {
             Target::Vnc(e) => e,
             other => panic!("not a graphical view: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_scrcpy_console_is_a_graphical_view_without_a_password() {
+        let c = resolve(
+            "[consoles.phone]\ntype = \"adb\"\nserial = \"R58M123\"\nadb_server = \"10.0.0.2:5037\"\nmax_size = 800\nbit_rate = 4000000\nclipboard = true\n",
+            "phone",
+        )
+        .unwrap();
+        assert_eq!(c.kind, Kind::Scrcpy);
+        let VncSource::Scrcpy(o) = &vnc(&c).source else {
+            panic!("{:?}", vnc(&c).source);
+        };
+        assert_eq!(o.serial.as_deref(), Some("R58M123"));
+        assert_eq!(o.adb_server, "10.0.0.2:5037");
+        assert_eq!((o.max_size, o.bit_rate), (Some(800), Some(4_000_000)));
+        assert!(o.clipboard);
+        // The device is optional, the settings are checked.
+        assert!(resolve("[consoles.p]\ntype = \"scrcpy\"\n", "p").is_ok());
+        assert!(resolve("[consoles.p]\ntype = \"scrcpy\"\nmax_size = 0\n", "p").is_err());
+        assert!(
+            resolve(
+                "[consoles.p]\ntype = \"scrcpy\"\nserver_version = \"3; reboot\"\n",
+                "p"
+            )
+            .is_err()
+        );
+        assert!(resolve("[consoles.p]\ntype = \"scrcpy\"\nadb_server = \"x\"\n", "p").is_err());
+        assert!(resolve("[consoles.p]\ntype = \"scrcpy\"\nhost = \"x\"\n", "p").is_err());
+        assert!(resolve("[consoles.p]\ntype = \"vnc\"\nserial = \"x\"\n", "p").is_err());
     }
 
     #[test]

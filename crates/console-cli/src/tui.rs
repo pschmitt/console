@@ -710,6 +710,7 @@ impl Row {
 fn connection_label(provider: Kind, view: ViewKind) -> &'static str {
     match view {
         ViewKind::Vnc if matches!(provider, Kind::Pikvm | Kind::Ipmi) => "KVM",
+        ViewKind::Vnc if provider == Kind::Scrcpy => "Screen",
         ViewKind::Vnc => "VNC",
         ViewKind::Rdp => "RDP",
         ViewKind::Serial if provider == Kind::Ipmi => "Serial over LAN",
@@ -1722,6 +1723,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Command => "Command",
         Kind::Ssh => "SSH",
         Kind::Ipmi => "IPMI",
+        Kind::Scrcpy => "Android",
     }
 }
 

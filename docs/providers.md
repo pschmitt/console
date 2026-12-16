@@ -128,6 +128,55 @@ log.
 
 Needs: `ipmitool` (the Nix package brings it).
 
+## `scrcpy` (alias `adb`)
+
+An Android device's screen, in the graphical viewer with touch, keyboard and
+clipboard. console talks to the adb server over TCP (`127.0.0.1:5037` by
+default, `adb_server` for another; the `adb` binary is not needed), pushes the
+scrcpy server (a jar that ships with scrcpy) to the device, starts it with
+H.264 video and control, and connects to its socket through adb. The
+`ANDROID_ADB_SERVER_ADDRESS` and `ANDROID_ADB_SERVER_PORT` variables of the adb
+client are honoured.
+
+The jar must be the one of the version it is started as: the Nix package
+sets `CONSOLE_SCRCPY_SERVER` and `CONSOLE_SCRCPY_VERSION` from its own scrcpy,
+elsewhere set `server_jar` and `server_version` (the version of the scrcpy
+the jar came from, as in `scrcpy --version`).
+
+The video is decoded in-process by Cisco's OpenH264, built from source by the
+`openh264` crate (BSD-2-Clause; the `h264` feature of `console-core`, on in
+the `console` binary). A build from source does not carry Cisco's patent
+licence for their binary releases: if that matters to you, build against
+a system decoder instead of enabling the feature.
+
+| On the terminal | On the device |
+| --- | --- |
+| left button, drag | touch (a finger), swipes |
+| right button | Back (wakes the screen when it is off) |
+| middle button | Home |
+| wheel | scroll |
+| typed characters | text, as the local layout types them |
+| Enter, Tab, Esc, arrows, Home, End, Page Up/Down, Insert, Delete, F1 to F12 | the same keys |
+| Ctrl or Alt with a character | the key with that modifier (Ctrl+C, Ctrl+A, ...) |
+| `Alt+H` / `Alt+B` / `Alt+S` / `Alt+P` / `Alt+M` | Home / Back / App switch / Power / Menu |
+| `Alt+Up` / `Alt+Down` | Volume up / down |
+| `Alt+N` / `Alt+Shift+N` | open / close the notifications |
+| `Alt+R` | rotate the device |
+| terminal paste | set the device clipboard and paste it |
+
+With `clipboard = true` the device clipboard also follows the viewer's (copying
+on the phone puts the text where the viewer's host application can take it).
+Frames are pushed: when the terminal cannot keep up, frames are dropped, never
+queued. `max_size` (default 1024) is the cheapest way to make the picture
+lighter.
+
+`console devices` lists the devices the adb server knows, and
+`console scrcpy:SERIAL` (or `scrcpy://SERIAL?max_size=800`) opens one without
+a configuration entry.
+
+Needs: a running adb server and a device it lists (USB debugging or wireless
+debugging); the Nix package brings the scrcpy server.
+
 ## `ssh`
 
 An SSH session through the `ssh` client, which reads `~/.ssh/config`, uses

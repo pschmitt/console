@@ -33,6 +33,8 @@ deny = [
 version = 2
 allow = [
     "Apache-2.0",
+    # Cisco OpenH264 (openh264-sys2 bundles its source).
+    "BSD-2-Clause",
     "BSD-3-Clause",
     "CDLA-Permissive-2.0",
     "ISC",
