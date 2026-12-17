@@ -2194,6 +2194,7 @@ pub fn pick(
         if picker.status == REFRESHING_STATUS && !ipmi_queries.busy() {
             picker.status.clear();
         }
+        let mut powered = false;
         cleanups.borrow_mut().retain_mut(|cleanup| {
             let Some(outcome) = cleanup.poll() else {
                 return true;
@@ -2205,8 +2206,13 @@ pub fn pick(
                 }
                 (Ok(()), None) => {}
             }
+            powered |= matches!(cleanup.job, Job::Thread(_));
             false
         });
+        // The hosts' ON and OFF are out of date after a power command.
+        if powered {
+            ipmi_queries.refresh(&mut picker);
+        }
         picker.background = cleanups.borrow().iter().map(Cleanup::label).collect();
         if let Some(problems) = hosts.poll() {
             let (found, info) = hosts.list();

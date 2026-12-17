@@ -1538,7 +1538,13 @@ mod tests {
         // The console's own "Power off" replaces the built-in one.
         assert_eq!(
             names,
-            [("Power off", None), ("Power on", Some(Action::On)),]
+            [
+                ("Power off", None),
+                ("Power on", Some(Action::On)),
+                ("Force off", Some(Action::ForceOff)),
+                ("Power cycle", Some(Action::Cycle)),
+                ("Reset", Some(Action::Reset)),
+            ]
         );
 
         let quiet = parse(

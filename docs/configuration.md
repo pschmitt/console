@@ -173,7 +173,10 @@ run and reports how they ended. They do not run under `console tui
 
 `openstack`, `oci` and `ipmi` consoles also get built-in **Power on** and
 **Power off** commands. Power off is graceful (`openstack server stop`, OCI
-`SOFTSTOP`, `ipmitool chassis power soft`). A command of the console's own with the same name
+`SOFTSTOP`, `ipmitool chassis power soft`). `ipmi` consoles also get **Force
+off**, **Power cycle** and **Reset** (`ipmitool chassis power off|cycle|reset`),
+which do not ask the operating system. No power command asks for confirmation.
+A command of the console's own with the same name
 replaces a built-in one (to give it a key, or to switch off hard), and
 `power_commands = false` leaves them out. They run with the console's
 credentials, like its views; the IPMI password goes to `ipmitool` in its

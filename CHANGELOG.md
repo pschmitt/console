@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- IPMI consoles also have built-in **Force off**, **Power cycle** and **Reset** commands, and the `ON`/`OFF` marker is checked again after a power command.
+
 - `r` refreshes the picker (also `Ctrl+R` and `F5`; while typing in the filter `r` is text) and the OpenStack log view. A refresh now also asks the IPMI hosts for their status again. `r` can no longer be an extra command's key.
 
 - IPMI hosts show a green `ON` or a red `OFF` in the host list and in Details.

@@ -600,11 +600,15 @@ fn client(opts: &Options) -> Command {
 pub fn power(opts: &Options, action: crate::power::Action) -> Result<(), Error> {
     use crate::power::Action;
     opts.validate()?;
-    let mut cmd = client(opts);
-    match action {
-        Action::On => cmd.args(["server", "start"]),
-        Action::Off => cmd.args(["server", "stop"]),
+    let verb = match action {
+        Action::On => "start",
+        Action::Off => "stop",
+        Action::ForceOff | Action::Cycle | Action::Reset => {
+            unreachable!("{} is offered for IPMI only", action.name())
+        }
     };
+    let mut cmd = client(opts);
+    cmd.args(["server", verb]);
     cmd.arg(&opts.server);
     run_cli(
         cmd,

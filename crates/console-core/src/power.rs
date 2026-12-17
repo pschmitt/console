@@ -12,16 +12,34 @@ pub enum Action {
     On,
     /// Gracefully: OpenStack `server stop`, OCI `SOFTSTOP`, IPMI soft-off.
     Off,
+    /// IPMI only: cut the power, without asking the operating system.
+    ForceOff,
+    /// IPMI only: off and on again.
+    Cycle,
+    /// IPMI only: a hardware reset.
+    Reset,
 }
 
 impl Action {
-    pub const ALL: [Self; 2] = [Self::On, Self::Off];
+    /// What every provider can do.
+    const BASIC: &[Self] = &[Self::On, Self::Off];
+    /// What a BMC can do.
+    const IPMI: &[Self] = &[
+        Self::On,
+        Self::Off,
+        Self::ForceOff,
+        Self::Cycle,
+        Self::Reset,
+    ];
 
     /// The name of its extra command.
     pub fn name(self) -> &'static str {
         match self {
             Self::On => "Power on",
             Self::Off => "Power off",
+            Self::ForceOff => "Force off",
+            Self::Cycle => "Power cycle",
+            Self::Reset => "Reset",
         }
     }
 }
@@ -55,12 +73,12 @@ impl Power {
 
 /// The power commands of MACHINE, as extra commands.
 pub fn commands(machine: &Machine) -> Vec<ExtraCommand> {
-    let provider = match machine {
-        Machine::OpenStack(_) => "openstack",
-        Machine::Oci(_) => "oci",
-        Machine::Ipmi(_) => "ipmitool",
+    let (provider, actions) = match machine {
+        Machine::OpenStack(_) => ("openstack", Action::BASIC),
+        Machine::Oci(_) => ("oci", Action::BASIC),
+        Machine::Ipmi(_) => ("ipmitool", Action::IPMI),
     };
-    Action::ALL
+    actions
         .iter()
         .map(|&action| ExtraCommand {
             name: action.name().to_string(),

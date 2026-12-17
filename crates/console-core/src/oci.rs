@@ -600,6 +600,9 @@ pub fn power(opts: &Options, action: crate::power::Action) -> Result<()> {
     let (what, verb) = match action {
         Action::On => ("starting the instance", "START"),
         Action::Off => ("stopping the instance", "SOFTSTOP"),
+        Action::ForceOff | Action::Cycle | Action::Reset => {
+            unreachable!("{} is offered for IPMI only", action.name())
+        }
     };
     let args = [
         "compute".to_string(),

@@ -169,12 +169,10 @@ impl Ipmi {
         self.command(&["sol", "activate"])
     }
 
-    /// Switch the machine on or off (gracefully: an ACPI soft-off).
+    /// Switch the machine on or off (`Off` gracefully: an ACPI soft-off),
+    /// cycle its power or reset it.
     pub fn power(&self, action: Action) -> Result<()> {
-        let argument = match action {
-            Action::On => "on",
-            Action::Off => "soft",
-        };
+        let argument = chassis_argument(action);
         let status = self
             .command(&["chassis", "power", argument])?
             .stdin(Stdio::null())
@@ -194,9 +192,33 @@ impl Ipmi {
     }
 }
 
+/// The word `ipmitool chassis power` takes for ACTION.
+fn chassis_argument(action: Action) -> &'static str {
+    match action {
+        Action::On => "on",
+        Action::Off => "soft",
+        Action::ForceOff => "off",
+        Action::Cycle => "cycle",
+        Action::Reset => "reset",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_power_action_has_its_own_chassis_word() {
+        let words = [
+            Action::On,
+            Action::Off,
+            Action::ForceOff,
+            Action::Cycle,
+            Action::Reset,
+        ]
+        .map(chassis_argument);
+        assert_eq!(words, ["on", "soft", "off", "cycle", "reset"]);
+    }
 
     #[test]
     fn sensor_health_ignores_unavailable_and_reports_faults() {
