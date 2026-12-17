@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show IPMI chassis power and sensor warnings in the selected host's details.
+
 - Add the `scrcpy` console type (alias `adb`): an Android device's screen in the graphical viewer, with touch, keyboard and clipboard, through the adb server (spoken to directly over TCP) and scrcpy's server, decoded with OpenH264 (the `h264` feature of `console-core`). `console scrcpy:SERIAL` opens one ad hoc, `console devices` lists them, and `console-core` embedders get `VncSource::Scrcpy` and the `scrcpy` module. The new type and its settings (`serial`, `adb_server`, `server_jar`, `server_version`, `max_size`, `bit_rate`, `max_fps`) are unknown to older readers of the configuration, such as luks-ssh-unlock.
 
 - Add `-q`/`--query TEXT`: open the picker with TEXT typed into its filter.

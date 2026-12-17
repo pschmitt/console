@@ -675,7 +675,7 @@ impl Entry {
         Ok(options)
     }
 
-    fn ipmi(&self) -> Result<crate::ipmi::Ipmi> {
+    pub fn ipmi(&self) -> Result<crate::ipmi::Ipmi> {
         let host = self.host.clone().context("host (the BMC) is missing")?;
         if !endpoint::valid_host(&host) {
             bail!("host must be a host name or an IP address, not a URL");

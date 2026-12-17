@@ -109,6 +109,10 @@ A BMC, through `ipmitool`: Serial over LAN as the `serial` view
 client left open), and power on and off as built-in extra commands
 (`ipmitool chassis power`). The password reaches `ipmitool` in
 `IPMI_PASSWORD` (`-E`). `ipmitool`'s own escape (`~.`) ends the session too.
+The picker queries the selected IPMI host in the background for chassis power
+and sensor status, refreshing roughly every 30 seconds. Non-OK sensor states
+appear as a warning; unavailable readings are shown as unknown. Sensor reports
+depend on what the BMC exposes and are not a complete hardware diagnosis.
 
 The `vnc` view is the screen of the BMC's web KVM, with keyboard and mouse.
 The BMC is identified by its Redfish service root first, and only vendors

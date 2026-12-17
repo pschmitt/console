@@ -17,6 +17,38 @@ pub const PORT: u16 = 623;
 /// Where `ipmitool -E` reads the password.
 pub const PASSWORD_ENV: &str = "IPMI_PASSWORD";
 
+/// A best-effort snapshot; either query may be unavailable independently.
+#[derive(Debug, Clone)]
+pub struct Status {
+    pub power: Option<bool>,
+    pub faults: Option<Vec<String>>,
+}
+
+fn sensor_faults(output: &str) -> Option<Vec<String>> {
+    let mut found = false;
+    let mut faults = Vec::new();
+    for line in output.lines() {
+        let fields: Vec<_> = line.split('|').map(str::trim).collect();
+        if fields.len() < 3 {
+            continue;
+        }
+        let state = fields[2].to_ascii_lowercase();
+        if state.is_empty() || matches!(state.as_str(), "ns" | "na" | "disabled") {
+            continue;
+        }
+        found = true;
+        if state != "ok" {
+            let name: String = fields[0]
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(80)
+                .collect();
+            faults.push(name);
+        }
+    }
+    found.then_some(faults)
+}
+
 /// The IPMI interface `ipmitool` speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
@@ -60,6 +92,37 @@ pub struct Ipmi {
 }
 
 impl Ipmi {
+    /// Query power and sensor state without exposing subprocess output on failure.
+    pub fn status(&self) -> Status {
+        let password = self.password.read_silent().ok();
+        let query = |args: &[&str]| -> Option<String> {
+            let mut options = vec!["-N", "2", "-R", "1"];
+            options.extend_from_slice(args);
+            let output = Command::new("ipmitool")
+                .args(self.args(&options))
+                .env(PASSWORD_ENV, password.as_ref()?.as_str())
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let power = query(&["chassis", "power", "status"]).and_then(|s| {
+            let s = s.trim().to_ascii_lowercase();
+            if s.ends_with("power is on") {
+                Some(true)
+            } else if s.ends_with("power is off") {
+                Some(false)
+            } else {
+                None
+            }
+        });
+        let faults = query(&["sdr", "elist"]).and_then(|s| sensor_faults(&s));
+        Status { power, faults }
+    }
     /// The arguments of `ipmitool` that reach the BMC, followed by ARGS.
     pub fn args(&self, args: &[&str]) -> Vec<String> {
         let mut out = vec![
@@ -134,6 +197,18 @@ impl Ipmi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensor_health_ignores_unavailable_and_reports_faults() {
+        assert_eq!(
+            sensor_faults(
+                "Temp | 01 | ok | 1 | 20\nFan | 02 | cr | 1 | 0\nUnused | 03 | ns | 1 | na"
+            ),
+            Some(vec!["Fan".into()])
+        );
+        assert_eq!(sensor_faults("Unused | 03 | ns | 1 | na"), None);
+        assert_eq!(sensor_faults("Temp | 01 | ok | 1 | 20"), Some(vec![]));
+    }
 
     #[test]
     fn the_password_stays_off_the_command_line() {

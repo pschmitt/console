@@ -39,6 +39,14 @@ impl std::fmt::Debug for Secret {
 }
 
 impl Secret {
+    /// Read a secret without letting a command write to the terminal.
+    pub fn read_silent(&self) -> Result<Zeroizing<String>> {
+        match self {
+            Self::Command(command) => run_output_command(command, "password command", false),
+            _ => self.read(),
+        }
+    }
+
     /// The secret's value (its first line).
     pub fn read(&self) -> Result<Zeroizing<String>> {
         match self {
@@ -617,5 +625,13 @@ mod tests {
         let s = Secret::Value(Zeroizing::new("hunter2".into()));
         assert!(!format!("{s:?}").contains("hunter2"));
         assert_eq!(s.read().unwrap().as_str(), "hunter2");
+    }
+
+    #[test]
+    fn silent_password_command_hides_failure_output() {
+        let secret =
+            Secret::Command("printf 'secret-marker'; printf 'secret-marker' >&2; exit 1".into());
+        let error = format!("{:#}", secret.read_silent().unwrap_err());
+        assert!(!error.contains("secret-marker"));
     }
 }

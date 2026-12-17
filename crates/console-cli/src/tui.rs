@@ -783,6 +783,7 @@ struct Picker {
     icons: bool,
     /// What discovery knows about the consoles, by name.
     info: BTreeMap<String, Info>,
+    ipmi_status: BTreeMap<String, (Instant, console_core::ipmi::Status)>,
     /// `--group`: list only the consoles of this group.
     only_group: Option<String>,
     /// Are there `[discover]` sections to ask again?
@@ -841,6 +842,7 @@ impl Picker {
             read_only,
             icons,
             info: BTreeMap::new(),
+            ipmi_status: BTreeMap::new(),
             discovers: !config.discover.is_empty(),
             divider: None,
             dragging: None,
@@ -1638,6 +1640,37 @@ impl Picker {
         if let Some(info) = info {
             more.extend(server_lines(info, rest.width));
         }
+        if c.kind == Kind::Ipmi {
+            more.push(Line::default());
+            more.push(rule_line("Hardware", rest.width, Vec::new()));
+            if let Some((_, status)) = self.ipmi_status.get(&row.name) {
+                let power = match status.power {
+                    Some(true) => "On",
+                    Some(false) => "Off",
+                    None => "Unknown",
+                };
+                more.push(Line::from(vec![
+                    Span::raw(" Power    ").fg(PICKER_MUTED),
+                    Span::raw(power),
+                ]));
+                match &status.faults {
+                    Some(faults) if faults.is_empty() => more.push(Line::from(vec![
+                        Span::raw(" Health   ").fg(PICKER_MUTED),
+                        Span::raw("OK").fg(PICKER_MINT),
+                    ])),
+                    Some(faults) => more.push(Line::from(vec![
+                        Span::raw(" ⚠ ").fg(PICKER_GOLD),
+                        Span::raw(format!("Sensor warning: {}", faults.join(", "))).fg(PICKER_GOLD),
+                    ])),
+                    None => more.push(Line::from(vec![
+                        Span::raw(" Health   ").fg(PICKER_MUTED),
+                        Span::raw("Unknown").fg(PICKER_GOLD),
+                    ])),
+                }
+            } else {
+                more.push(Line::from(" Checking power and sensors…").fg(PICKER_MUTED));
+            }
+        }
         if !more.is_empty() && rest.height >= 3 {
             f.render_widget(Paragraph::new(more), rest);
         }
@@ -2122,7 +2155,43 @@ pub fn pick(
     let mut screen = Screen::enter();
     // Stop commands and extra commands still running, in the background.
     let cleanups: RefCell<Vec<Cleanup>> = RefCell::new(Vec::new());
+    let mut ipmi_query: Option<Receiver<(String, console_core::ipmi::Status)>> = None;
+    let mut ipmi_selection: Option<(String, Instant)> = None;
     'picker: loop {
+        if let Some(answer) = &ipmi_query {
+            match answer.try_recv() {
+                Ok((name, status)) => {
+                    picker.ipmi_status.insert(name, (Instant::now(), status));
+                    ipmi_query = None;
+                }
+                Err(TryRecvError::Disconnected) => ipmi_query = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        let selected = picker
+            .selected_console()
+            .filter(|c| c.kind == Kind::Ipmi)
+            .map(|c| c.name.clone());
+        if ipmi_selection.as_ref().map(|(name, _)| name) != selected.as_ref() {
+            ipmi_selection = selected.map(|name| (name, Instant::now()));
+        }
+        if ipmi_query.is_none()
+            && let Some((name, since)) = &ipmi_selection
+            && since.elapsed() >= Duration::from_millis(400)
+            && picker
+                .ipmi_status
+                .get(name)
+                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(30))
+            && let Some(entry) = config.consoles.get(name)
+            && let Ok(ipmi) = entry.clone().with_defaults(&config.defaults).ipmi()
+        {
+            let name = name.clone();
+            let (send, receive) = mpsc::channel();
+            thread::spawn(move || {
+                let _ = send.send((name, ipmi.status()));
+            });
+            ipmi_query = Some(receive);
+        }
         cleanups.borrow_mut().retain_mut(|cleanup| {
             let Some(outcome) = cleanup.poll() else {
                 return true;
@@ -2149,7 +2218,10 @@ pub fn pick(
             };
         }
         screen.terminal().draw(|f| picker.draw(f, &keys))?;
-        if (hosts.busy() || !picker.background.is_empty())
+        if (hosts.busy()
+            || !picker.background.is_empty()
+            || ipmi_selection.is_some()
+            || ipmi_query.is_some())
             && !event::poll(Duration::from_millis(200))?
         {
             continue;
