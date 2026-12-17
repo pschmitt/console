@@ -31,6 +31,7 @@ use ratatui::widgets::{
     Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap,
 };
 
+mod ipmi;
 mod keys;
 mod log;
 mod output;
@@ -2155,43 +2156,9 @@ pub fn pick(
     let mut screen = Screen::enter();
     // Stop commands and extra commands still running, in the background.
     let cleanups: RefCell<Vec<Cleanup>> = RefCell::new(Vec::new());
-    let mut ipmi_query: Option<Receiver<(String, console_core::ipmi::Status)>> = None;
-    let mut ipmi_selection: Option<(String, Instant)> = None;
+    let mut ipmi_queries = ipmi::Queries::new();
     'picker: loop {
-        if let Some(answer) = &ipmi_query {
-            match answer.try_recv() {
-                Ok((name, status)) => {
-                    picker.ipmi_status.insert(name, (Instant::now(), status));
-                    ipmi_query = None;
-                }
-                Err(TryRecvError::Disconnected) => ipmi_query = None,
-                Err(TryRecvError::Empty) => {}
-            }
-        }
-        let selected = picker
-            .selected_console()
-            .filter(|c| c.kind == Kind::Ipmi)
-            .map(|c| c.name.clone());
-        if ipmi_selection.as_ref().map(|(name, _)| name) != selected.as_ref() {
-            ipmi_selection = selected.map(|name| (name, Instant::now()));
-        }
-        if ipmi_query.is_none()
-            && let Some((name, since)) = &ipmi_selection
-            && since.elapsed() >= Duration::from_millis(400)
-            && picker
-                .ipmi_status
-                .get(name)
-                .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(30))
-            && let Some(entry) = config.consoles.get(name)
-            && let Ok(ipmi) = entry.clone().with_defaults(&config.defaults).ipmi()
-        {
-            let name = name.clone();
-            let (send, receive) = mpsc::channel();
-            thread::spawn(move || {
-                let _ = send.send((name, ipmi.status()));
-            });
-            ipmi_query = Some(receive);
-        }
+        ipmi_queries.update(&config, &mut picker);
         cleanups.borrow_mut().retain_mut(|cleanup| {
             let Some(outcome) = cleanup.poll() else {
                 return true;
@@ -2218,10 +2185,7 @@ pub fn pick(
             };
         }
         screen.terminal().draw(|f| picker.draw(f, &keys))?;
-        if (hosts.busy()
-            || !picker.background.is_empty()
-            || ipmi_selection.is_some()
-            || ipmi_query.is_some())
+        if (hosts.busy() || !picker.background.is_empty() || ipmi_queries.active())
             && !event::poll(Duration::from_millis(200))?
         {
             continue;
