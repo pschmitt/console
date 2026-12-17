@@ -37,7 +37,7 @@ const DEFAULTS: &[(Action, &str, &[&str])] = &[
     (Last, "last", &["end", "G"]),
     (Filter, "filter", &["ctrl-p"]),
     (NewConnection, "new_connection", &["ctrl-n"]),
-    (Refresh, "refresh", &["ctrl-r", "f5"]),
+    (Refresh, "refresh", &["r", "ctrl-r", "f5"]),
     (GlobalSearch, "global_search", &["ctrl-o"]),
     (Open, "open", &["enter"]),
     (Graphical, "graphical", &["v"]),
@@ -232,6 +232,23 @@ impl Keys {
             .iter()
             .find(|(candidate, _)| *candidate == action)
             .and_then(|(_, keys)| keys.first())
+            .map_or("", |binding| binding.label.as_str())
+    }
+
+    /// The hint for ACTION while a text field has the keys.
+    pub fn hint_beside_text(&self, action: Action) -> &str {
+        self.0
+            .iter()
+            .find(|(candidate, _)| *candidate == action)
+            .and_then(|(_, keys)| {
+                keys.iter().find(|binding| {
+                    !Chord {
+                        code: binding.code,
+                        modifiers: binding.modifiers,
+                    }
+                    .is_text()
+                })
+            })
             .map_or("", |binding| binding.label.as_str())
     }
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `r` refreshes the picker (also `Ctrl+R` and `F5`; while typing in the filter `r` is text) and the OpenStack log view. A refresh now also asks the IPMI hosts for their status again. `r` can no longer be an extra command's key.
+
+- IPMI hosts show a green `ON` or a red `OFF` in the host list and in Details.
+
 - Prefetch power and sensor status for matching IPMI hosts in parallel, prioritizing the selected host.
 
 - Show IPMI chassis power and sensor warnings in the selected host's details.

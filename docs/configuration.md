@@ -496,7 +496,7 @@ next_view = ["f6"]
 ```
 
 The remaining action names are `back`, `up`, `down`, `first`, `last`,
-`filter`, `new_connection`, `refresh` (ask the discovery sources again,
-`ctrl-r` and `f5`), `global_search` (search every cloud login, `ctrl-o`), `commands` (the
+`filter`, `new_connection`, `refresh` (ask the discovery sources and IPMI hosts again,
+`r`, `ctrl-r` and `f5`), `global_search` (search every cloud login, `ctrl-o`), `commands` (the
 palette of a console's [extra commands](#extra-commands), `ctrl-k`), `help`, and `toggle_input`. Use a character, a named key such as
 `up`, `esc` or `f5`, or a chord with `ctrl-`, `alt-`, or `shift-`.

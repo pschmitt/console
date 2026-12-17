@@ -110,7 +110,7 @@ client left open), and power on and off as built-in extra commands
 (`ipmitool chassis power`). The password reaches `ipmitool` in
 `IPMI_PASSWORD` (`-E`). `ipmitool`'s own escape (`~.`) ends the session too.
 The picker queries matching IPMI hosts in the background for chassis power
-and sensor status, with a limited number of concurrent requests. The selected
+and sensor status, shown as `ON` or `OFF` in the host list, with a limited number of concurrent requests. The selected
 host has priority, and results are refreshed roughly every 30 seconds. Non-OK sensor states
 appear as a warning; unavailable readings are shown as unknown. Sensor reports
 depend on what the BMC exposes and are not a complete hardware diagnosis.

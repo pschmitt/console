@@ -96,7 +96,7 @@ the OCI entry in the picker.
 
 An explicit OpenStack `log` view stays in the TUI and refreshes every three
 seconds. Scroll with the arrow keys, Page Up and Page Down, or the mouse.
-`F5` refreshes immediately, `Ctrl+]` or `Esc` goes back, and `F6` switches views.
+`r`, `Ctrl+R` or `F5` refreshes immediately, `Ctrl+]` or `Esc` goes back, and `F6` switches views.
 
 Direct `rbw get …` commands used for a password or OCI identity trigger an interactive
 `rbw unlock` if the vault is locked.
@@ -155,6 +155,7 @@ to fill that list; it is refreshed whenever the search runs again.
 | `v` | Open its graphical view |
 | `s` | Open its text view |
 | `Ctrl+P` | Focus the filter field below the host list |
+| `r`, `Ctrl+R`, `F5` | Refresh discovery and IPMI status (`r` types while the filter has the keys) |
 | `Ctrl+N` | Open a one-off connection |
 | `Ctrl+K` | Open the palette of the console's [extra commands](configuration.md#extra-commands) (`Enter` runs one); a command's own `key` runs it directly |
 | `q` outside the filter, `Esc` with an empty filter, `Ctrl+C` | Quit |
@@ -190,7 +191,7 @@ from a cache, `$XDG_CACHE_HOME/console/discovery.json`
 
 - The picker opens at once and asks the sources that are older than their
   `max_age`, or failed, in the background. Each one shows up when it
-  answers. `Ctrl+R` or `F5` (`refresh`) asks all of them again.
+  answers. `r`, `Ctrl+R` or `F5` (`refresh`) asks all of them again.
 - At most two provider clients run at once, at the lowest CPU priority.
   Closing the picker stops them.
 - `console ls` and shell completion only read the cache.

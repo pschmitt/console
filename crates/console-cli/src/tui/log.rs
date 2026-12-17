@@ -87,7 +87,7 @@ pub(super) fn show(
                 if let Some(exit) = view_exit(keys, key, more) {
                     return Ok(exit);
                 }
-                if keys.is(Action::Restart, key) {
+                if keys.is(Action::Restart, key) || keys.is(Action::Refresh, key) {
                     tail = LogTail::start(console)?;
                     status = Some("Refreshing console log".to_string());
                     continue;

@@ -1140,8 +1140,15 @@ impl Picker {
         if area.is_empty() {
             return;
         }
-        let refresh = if self.discovers {
-            keys.hint(Action::Refresh)
+        let has_status = self
+            .selected_console()
+            .is_some_and(|console| console.kind == Kind::Ipmi);
+        let refresh = if self.discovers || has_status {
+            if self.filtering {
+                keys.hint_beside_text(Action::Refresh)
+            } else {
+                keys.hint(Action::Refresh)
+            }
         } else {
             ""
         };
@@ -1420,6 +1427,17 @@ impl Picker {
                 ));
                 line.spans.push(Span::raw(dot).fg(colour));
             }
+            if let Some(badge) = self
+                .ipmi_status
+                .get(&self.rows[row].name)
+                .and_then(|(_, status)| power_badge(status.power))
+            {
+                let used = line.width() + badge.width();
+                line.spans.push(Span::raw(
+                    " ".repeat(usize::from(row_width).saturating_sub(used).max(1)),
+                ));
+                line.spans.push(badge);
+            }
             items.push(ListItem::new(line));
             self.display.push(Some(position));
         }
@@ -1645,14 +1663,9 @@ impl Picker {
             more.push(Line::default());
             more.push(rule_line("Hardware", rest.width, Vec::new()));
             if let Some((_, status)) = self.ipmi_status.get(&row.name) {
-                let power = match status.power {
-                    Some(true) => "On",
-                    Some(false) => "Off",
-                    None => "Unknown",
-                };
                 more.push(Line::from(vec![
                     Span::raw(" Power    ").fg(PICKER_MUTED),
-                    Span::raw(power),
+                    power_badge(status.power).unwrap_or_else(|| Span::raw("Unknown")),
                 ]));
                 match &status.faults {
                     Some(faults) if faults.is_empty() => more.push(Line::from(vec![
@@ -1676,6 +1689,16 @@ impl Picker {
             f.render_widget(Paragraph::new(more), rest);
         }
     }
+}
+
+/// How a chassis power state stands out, nothing when the BMC did not say.
+fn power_badge(power: Option<bool>) -> Option<Span<'static>> {
+    let (text, colour) = if power? {
+        ("ON", PICKER_RUNNING)
+    } else {
+        ("OFF", PICKER_FAILED)
+    };
+    Some(Span::raw(text).fg(colour).bold())
 }
 
 /// The top and bottom rows around a console pane (serial, SSH, log): the
@@ -1990,6 +2013,15 @@ impl Hosts {
 
 const DISCOVERING: &str = "Discovering hosts…";
 const NO_SOURCES: &str = "No [discover] sections configured";
+const REFRESHING_STATUS: &str = "Refreshing host status";
+
+/// Whether KEY types a character into a text field.
+fn is_text(key: KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char(_))
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
 
 fn is_interrupt(key: KeyEvent) -> bool {
     key.code == KeyCode::Char('c') && key.modifiers == KeyModifiers::CONTROL
@@ -2159,6 +2191,9 @@ pub fn pick(
     let mut ipmi_queries = ipmi::Queries::new();
     'picker: loop {
         ipmi_queries.update(&config, &mut picker);
+        if picker.status == REFRESHING_STATUS && !ipmi_queries.busy() {
+            picker.status.clear();
+        }
         cleanups.borrow_mut().retain_mut(|cleanup| {
             let Some(outcome) = cleanup.poll() else {
                 return true;
@@ -2232,8 +2267,14 @@ pub fn pick(
                     };
                     temporary = Some(console);
                     Some(OpenView::Default)
-                } else if keys.is(Action::Refresh, k) {
-                    picker.status = hosts.refresh().into();
+                } else if keys.is(Action::Refresh, k) && !(picker.filtering && is_text(k)) {
+                    let watching = ipmi_queries.refresh(&mut picker);
+                    picker.status = if watching && hosts.base.discover.is_empty() {
+                        REFRESHING_STATUS
+                    } else {
+                        hosts.refresh()
+                    }
+                    .into();
                     continue;
                 } else if keys.is(Action::GlobalSearch, k) {
                     let known = hosts.cache.listed_ids(&hosts.base);

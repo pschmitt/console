@@ -42,6 +42,22 @@ impl Queries {
         self.watching || !self.running.is_empty()
     }
 
+    /// Whether a query is still out.
+    pub(super) fn busy(&self) -> bool {
+        !self.running.is_empty()
+    }
+
+    /// Ask the watched hosts again, showing the old results until then.
+    /// `false` when there is no host to ask.
+    pub(super) fn refresh(&self, picker: &mut Picker) -> bool {
+        if let Some(stale) = Instant::now().checked_sub(REFRESH) {
+            for (at, _) in picker.ipmi_status.values_mut() {
+                *at = stale;
+            }
+        }
+        self.watching
+    }
+
     pub(super) fn update(&mut self, config: &Config, picker: &mut Picker) {
         let visible = picker.visible();
         let selected = picker.selected().map(|i| picker.rows[i].name.clone());
@@ -139,6 +155,78 @@ fn schedule(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_that_are_off_or_on_are_marked_in_the_list_and_details() {
+        use ratatui::backend::TestBackend;
+
+        let config = Config::parse(
+            "[consoles.a]\ntype = 'ipmi'\nhost = 'a.example.com'\npassword_command = 'true'\n\
+             [consoles.b]\ntype = 'ipmi'\nhost = 'b.example.com'\npassword_command = 'true'\n",
+            std::path::Path::new("fixture.toml"),
+        )
+        .unwrap();
+        let mut picker = Picker::new(&config, false);
+        for (name, power) in [("a", false), ("b", true)] {
+            let status = Status {
+                power: Some(power),
+                faults: None,
+            };
+            picker
+                .ipmi_status
+                .insert(name.into(), (Instant::now(), status));
+        }
+        let keys = crate::tui::keys::Keys::new(&Default::default()).unwrap();
+        let mut terminal = ratatui::Terminal::new(TestBackend::new(100, 25)).unwrap();
+        terminal.draw(|f| picker.draw(f, &keys)).unwrap();
+        let cells = terminal.backend().buffer().content();
+        for (word, colour, times) in [
+            ("OFF", crate::tui::PICKER_FAILED, 2),
+            ("ON", crate::tui::PICKER_RUNNING, 1),
+        ] {
+            let found = cells
+                .windows(word.len())
+                .filter(|cells| {
+                    cells.iter().zip(word.chars()).all(|(cell, c)| {
+                        cell.symbol() == c.to_string()
+                            && cell.fg == colour
+                            && cell.modifier.contains(ratatui::style::Modifier::BOLD)
+                    })
+                })
+                .count();
+            assert_eq!(found, times, "{word}");
+        }
+    }
+
+    #[test]
+    fn refreshing_asks_again_and_keeps_the_old_results() {
+        let config = Config::parse(
+            "[consoles.a]\ntype = 'ipmi'\nhost = 'a.example.com'\npassword_command = 'true'\n",
+            std::path::Path::new("fixture.toml"),
+        )
+        .unwrap();
+        let mut picker = Picker::new(&config, false);
+        let mut queries = Queries::new();
+        assert!(!queries.refresh(&mut picker));
+        queries.watching = true;
+        let status = Status {
+            power: Some(true),
+            faults: None,
+        };
+        picker
+            .ipmi_status
+            .insert("a".into(), (Instant::now(), status));
+        assert!(queries.refresh(&mut picker));
+        let due = schedule(
+            vec!["a".into()],
+            None,
+            &BTreeSet::new(),
+            &picker.ipmi_status,
+            Instant::now(),
+        );
+        assert_eq!(due, ["a"]);
+        assert_eq!(picker.ipmi_status["a"].1.power, Some(true));
+    }
 
     #[test]
     fn prefetches_only_ipmi_hosts_matching_the_group() {
