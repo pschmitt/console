@@ -17,8 +17,8 @@ clap = { version = "4.5", features = ["derive", "wrap_help", "env"] }
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }
 flate2 = "1.1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-ironrdp = { version = "0.17", default-features = false, features = ["cliprdr", "connector", "core", "displaycontrol", "dvc", "graphics", "pdu", "session", "svc"] }
-ironrdp-tokio = "0.10"
+ironrdp = { version = "0.19", default-features = false, features = ["cliprdr", "connector", "core", "displaycontrol", "dvc", "graphics", "pdu", "session", "svc"] }
+ironrdp-tokio = "0.14"
 libc = "0.2"
 openh264 = "0.9"
 ratatui = "0.30"
@@ -35,7 +35,7 @@ toml = { version = "1", features = ["preserve_order"] }
 tracing = "0.1"
 url = "2"
 webpki-roots = "1"
-x509-cert = "0.2"
+x509-cert = "0.3"
 zeroize = "1"
 zune-jpeg = "0.5"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
