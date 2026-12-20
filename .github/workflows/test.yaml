@@ -21,11 +21,11 @@ jobs:
       - run: cargo test --locked
   test-musl:
     runs-on: ubuntu-latest
+    container: ghcr.io/rust-cross/rust-musl-cross:x86_64-musl
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - run: TARGET_CC=musl-gcc cargo test --locked --target x86_64-unknown-linux-musl
+      - run: cargo test --locked --target x86_64-unknown-linux-musl
