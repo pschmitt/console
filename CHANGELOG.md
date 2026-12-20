@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- IronRDP 0.19: building Console and `console-core` now needs Rust 1.94 (was 1.89). RDP connections negotiate as before.
+
 - IPMI consoles also have built-in **Force off**, **Power cycle** and **Reset** commands, and the `ON`/`OFF` marker is checked again after a power command.
 
 - `r` refreshes the picker (also `Ctrl+R` and `F5`; while typing in the filter `r` is text) and the OpenStack log view. A refresh now also asks the IPMI hosts for their status again. `r` can no longer be an extra command's key.

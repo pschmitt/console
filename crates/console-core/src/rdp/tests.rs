@@ -4,8 +4,8 @@ use ironrdp::acceptor::{self, Acceptor, BeginResult};
 use ironrdp::cliprdr::CliprdrServer;
 use ironrdp::cliprdr::pdu::{ClipboardFormat, ClipboardFormatId, OwnedFormatDataResponse};
 use ironrdp::core::{decode, encode_vec};
-use ironrdp::displaycontrol::pdu::DisplayControlMonitorLayout;
-use ironrdp::displaycontrol::server::{DisplayControlHandler, DisplayControlServer};
+use ironrdp::displaycontrol::pdu::{DisplayControlCapabilities, DisplayControlMonitorLayout};
+use ironrdp::displaycontrol::server::DisplayControlServer;
 use ironrdp::dvc::DrdynvcServer;
 use ironrdp::pdu::bitmap::{BitmapData, BitmapUpdateData, Compression};
 use ironrdp::pdu::fast_path::{
@@ -62,12 +62,13 @@ async fn roundtrip(protocol: SecurityProtocol) -> Result<()> {
             ca_file: None,
             clipboard: protocol == SecurityProtocol::SSL,
         };
-        let server = tokio::spawn(fixture(
+        // The acceptor's future is not Send, so it runs beside the client.
+        let server = fixture(
             listener,
             TlsAcceptor::from(Arc::new(tls)),
             protocol,
             public_key,
-        ));
+        );
         let client = async {
             let rdp = connect(&target, Some(USER), Some(PASSWORD), Some(Layout::De), true).await?;
             assert_eq!(rdp.resolution().await, (640, 480));
@@ -136,7 +137,7 @@ async fn roundtrip(protocol: SecurityProtocol) -> Result<()> {
             }
             Ok::<_, anyhow::Error>(rdp)
         };
-        tokio::try_join!(client, async { server.await? })?;
+        tokio::try_join!(client, server)?;
         Ok(())
     })
     .await?
@@ -167,11 +168,10 @@ async fn fixture(
     };
     let mut server = Acceptor::new(protocol, size, vec![bitmap], Some(credentials));
     let clipboard = Clipboard::default();
-    let (resize_tx, resize_rx) = mpsc::unbounded_channel();
     if protocol == SecurityProtocol::SSL {
         server.attach_static_channel(clipboard.server_channel());
         server.attach_static_channel(DrdynvcServer::new().with_dynamic_channel(
-            DisplayControlServer::new(Box::new(ResizeCapture(resize_tx))),
+            DisplayControlServer::new(DisplayControlCapabilities::new(1, 3840, 2400)?),
         ));
     }
     let BeginResult::ShouldUpgrade(socket) =
@@ -244,7 +244,7 @@ async fn fixture(
         })] if *flags == PointerFlags::LEFT_BUTTON | PointerFlags::DOWN
     ));
     if protocol == SecurityProtocol::SSL {
-        let (mut wire, client) = test_channels(wire, client, clipboard, resize_rx).await?;
+        let (mut wire, client) = test_channels(wire, client, clipboard).await?;
         let deactivate = encode_vec(&ShareControlHeader {
             share_id: 0,
             pdu_source: client.io_channel_id,
@@ -258,7 +258,6 @@ async fn fixture(
         .await?;
         let mut server = Acceptor::new_deactivation_reactivation(
             server,
-            client.static_channels,
             connector::DesktopSize {
                 width: 800,
                 height: 600,
@@ -270,34 +269,23 @@ async fn fixture(
     Ok(())
 }
 
-struct ResizeCapture(mpsc::UnboundedSender<DisplayControlMonitorLayout>);
-
-impl DisplayControlHandler for ResizeCapture {
-    fn monitor_layout(&self, layout: DisplayControlMonitorLayout) {
-        self.0.send(layout).unwrap();
-    }
-}
-
 async fn test_channels(
     mut wire: TokioFramed<tokio_rustls::server::TlsStream<TcpStream>>,
     mut client: acceptor::AcceptorResult,
     clipboard: Clipboard,
-    mut resize: mpsc::UnboundedReceiver<DisplayControlMonitorLayout>,
 ) -> Result<(
     TokioFramed<tokio_rustls::server::TlsStream<TcpStream>>,
     acceptor::AcceptorResult,
 )> {
     let text = ClipboardFormatId::CF_UNICODETEXT;
-    for (_, channel, id) in client.static_channels.iter_mut() {
+    let channels = client.static_channels.as_mut().context("no channels")?;
+    for (_, channel, id) in channels.iter_mut() {
         if let Some(id) = id {
             let frame = server_encode_svc_messages(channel.start()?, id, client.user_channel_id)?;
             wire.write_all(&frame).await?;
         }
     }
-    let clipboard_id = client
-        .static_channels
-        .get_channel_id_by_type::<CliprdrServer>()
-        .unwrap();
+    let clipboard_id = channels.get_channel_id_by_type::<CliprdrServer>().unwrap();
     let mut offered = false;
     let (mut pasted, mut resized, mut received) = (false, false, false);
     while !(pasted && resized && received) {
@@ -319,17 +307,18 @@ async fn test_channels(
         else {
             continue;
         };
-        let Some(channel) = client
-            .static_channels
-            .get_by_channel_id_mut(data.channel_id)
-        else {
+        let Some(channel) = channels.get_by_channel_id_mut(data.channel_id) else {
             continue;
         };
         let responses = channel.process(&data.user_data)?;
         let response =
             server_encode_svc_messages(responses, data.channel_id, client.user_channel_id)?;
         wire.write_all(&response).await?;
-        if let Ok(size) = resize.try_recv() {
+        if let Some(dvc) = channel.channel_processor_downcast_mut::<DrdynvcServer>()
+            && let Some(id) = dvc.get_channel_id_by_type::<DisplayControlServer>()
+            && let Some(mut display) = dvc.dvc_by_id_mut::<DisplayControlServer>(id)
+            && let Some(size) = display.processor_mut().take_monitor_layouts().pop()
+        {
             assert_eq!(
                 size,
                 DisplayControlMonitorLayout::new_single_primary_monitor(800, 600, None, None)?
