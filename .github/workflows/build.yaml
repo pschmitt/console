@@ -29,6 +29,8 @@ jobs:
     container: ghcr.io/rust-cross/rust-musl-cross:${{ matrix.image }}
     steps:
       - uses: actions/checkout@v7
+      # rustup cannot update the image's preinstalled toolchain in place.
+      - run: rustup toolchain uninstall stable
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
