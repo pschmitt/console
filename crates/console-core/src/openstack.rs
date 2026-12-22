@@ -857,6 +857,7 @@ fn tls_config(ca_file: Option<&Path>) -> Result<ClientConfig, Error> {
             return Err(Error::CaFile("no certificate in it"));
         }
     }
+    #[allow(deprecated)]
     let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -1938,6 +1939,7 @@ mod tests {
         use tokio_rustls::rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
         let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let der = PrivatePkcs8KeyDer::from(key.signing_key.serialize_der());
+        #[allow(deprecated)]
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

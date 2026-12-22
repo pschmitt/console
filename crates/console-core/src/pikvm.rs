@@ -266,6 +266,7 @@ impl ServerCertVerifier for AnyCert {
 pub(crate) fn tls_config_with(
     verifier: impl FnOnce(WebPkiSupportedAlgorithms) -> Arc<dyn ServerCertVerifier>,
 ) -> Result<ClientConfig, &'static str> {
+    #[allow(deprecated)]
     let provider: Arc<CryptoProvider> =
         Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
@@ -295,6 +296,7 @@ pub(crate) fn desktop_tls_config(
     fingerprint: Option<[u8; 32]>,
     ca_file: Option<&Path>,
 ) -> Result<ClientConfig, Error> {
+    #[allow(deprecated)]
     let provider: Arc<CryptoProvider> =
         Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
@@ -1183,6 +1185,7 @@ mod tests {
     fn fixture() -> Fixture {
         let key = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
         let der = PrivatePkcs8KeyDer::from(key.signing_key.serialize_der());
+        #[allow(deprecated)]
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
