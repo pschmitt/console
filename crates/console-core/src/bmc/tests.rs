@@ -35,6 +35,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let key = rcgen::generate_simple_self_signed(vec!["bmc.example.com".to_string()]).unwrap();
     let der = PrivatePkcs8KeyDer::from(key.signing_key.serialize_der());
+    #[allow(deprecated)]
     let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     // TLS 1.2 only, as Supermicro's X11 firmware.
     let config = ServerConfig::builder_with_provider(provider)

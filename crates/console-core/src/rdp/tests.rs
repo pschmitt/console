@@ -45,6 +45,7 @@ async fn roundtrip(protocol: SecurityProtocol) -> Result<()> {
         let key = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
         let public_key = key.signing_key.public_key_raw().to_owned();
         let fingerprint = Sha256::digest(key.cert.der().as_ref()).into();
+        #[allow(deprecated)]
         let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
         let tls = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()?
