@@ -765,6 +765,11 @@ fn classify_failure(stderr: &str, code: Option<i32>) -> CliFailure {
     if s.contains("missing value auth-url") || s.contains("authentication required") {
         return CliFailure::Unauthorized;
     }
+    // "Command not found": a wrapper without its client, or an emulator
+    // (qemu-user) that reports a failed exec only through the child.
+    if code == Some(127) {
+        return CliFailure::Spawn { not_found: true };
+    }
     CliFailure::Exit(code)
 }
 
@@ -1486,6 +1491,15 @@ mod tests {
         opts.openstack_bin = Some("/nonexistent/openstack".into());
         assert!(matches!(
             fetch(&opts, Kind::Vnc),
+            Err(Error::Cli(CliFailure::Spawn { not_found: true }))
+        ));
+    }
+
+    #[test]
+    fn exit_127_means_the_client_is_missing() {
+        let cli = FakeCli::new("exit 127");
+        assert!(matches!(
+            fetch(&cli.opts("srv"), Kind::Vnc),
             Err(Error::Cli(CliFailure::Spawn { not_found: true }))
         ));
     }
