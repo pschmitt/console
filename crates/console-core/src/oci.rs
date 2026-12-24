@@ -2435,8 +2435,9 @@ esac
         let over = Arc::new(AtomicBool::new(false));
         let flag = over.clone();
         let waiter = thread::spawn(move || {
-            let end = Instant::now() + Duration::from_secs(20);
-            while !ready() && Instant::now() < end {
+            // No deadline: run() first waits for the runs of other tests, which
+            // can take long on a loaded builder.
+            while !ready() && !flag.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(10));
             }
             if !flag.load(Ordering::SeqCst) && ready() {
