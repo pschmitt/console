@@ -64,25 +64,6 @@ pub mod hint {
     }
 }
 
-#[cfg(test)]
-mod hint_tests {
-    use super::hint;
-
-    #[test]
-    fn quality_and_compression_map_to_the_documented_ranges() {
-        // -32 is the worst quality and -23 the best; -256 the least compression and
-        // -247 the most. Getting these backwards would quietly ask for the opposite of
-        // what the user wanted.
-        assert_eq!(hint::quality(0), -32);
-        assert_eq!(hint::quality(9), -23);
-        assert_eq!(hint::compression(0), -256);
-        assert_eq!(hint::compression(9), -247);
-        // Out of range is clamped rather than wrapping into another encoding's number.
-        assert_eq!(hint::quality(200), -23);
-        assert_eq!(hint::compression(200), -247);
-    }
-}
-
 /// An encoding the server used that this client did not ask for.
 ///
 /// Servers do occasionally send rectangles a client never requested, and there
@@ -343,5 +324,24 @@ impl PixelFormat {
         let mut pixel_buffer = [0_u8; 16];
         reader.read_exact(&mut pixel_buffer).await?;
         pixel_buffer.try_into()
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::hint;
+
+    #[test]
+    fn quality_and_compression_map_to_the_documented_ranges() {
+        // -32 is the worst quality and -23 the best; -256 the least compression and
+        // -247 the most. Getting these backwards would quietly ask for the opposite of
+        // what the user wanted.
+        assert_eq!(hint::quality(0), -32);
+        assert_eq!(hint::quality(9), -23);
+        assert_eq!(hint::compression(0), -256);
+        assert_eq!(hint::compression(9), -247);
+        // Out of range is clamped rather than wrapping into another encoding's number.
+        assert_eq!(hint::quality(200), -23);
+        assert_eq!(hint::compression(200), -247);
     }
 }
