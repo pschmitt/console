@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- OCI consoles name themselves in the user agent of their requests, which OCI's audit log records. With a key in `~/.config/console/oci-signing-key` (or `CONSOLE_OCI_SIGNING_KEY_FILE`) the tag is signed, so a watcher such as maoline can tell your consoles from someone else's.
+
 - IronRDP 0.19: building Console and `console-core` now needs Rust 1.94 (was 1.89). RDP connections negotiate as before.
 
 - IPMI consoles also have built-in **Force off**, **Power cycle** and **Reset** commands, and the `ON`/`OFF` marker is checked again after a power command.

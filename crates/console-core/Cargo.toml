@@ -31,6 +31,7 @@ tempfile.workspace = true
 terminal-graphics = { workspace = true, optional = true }
 thiserror.workspace = true
 sha2.workspace = true
+hmac.workspace = true
 tokio.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true

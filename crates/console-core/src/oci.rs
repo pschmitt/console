@@ -40,6 +40,7 @@ use crate::util::shell_quote;
 use crate::terminal::{self, Interrupted, RUN_LOCK, SIGNAL, SignalGuard, check_signal};
 
 pub(crate) mod discover;
+mod signature;
 pub mod vnc;
 
 /// How long one read-only `oci` call may take.
@@ -900,6 +901,7 @@ impl Supervisor {
             .env("CONSOLE_OCI_INSTANCE", &target.id)
             .env("CONSOLE_OCI_PUBKEY", pubkey)
             .env("CONSOLE_OCI_NONCE", &nonce)
+            .env(signature::USER_AGENT_ENV, signature::user_agent(&target.id))
             .env(
                 "CONSOLE_OCI_COMPARTMENT",
                 target.compartment.as_deref().unwrap_or(""),
@@ -1858,6 +1860,7 @@ mod tests {
             &format!(
                 r#"#!/bin/sh
 echo "$*" >> '{d}/oci.log'
+echo "$OCI_SDK_APPEND_USER_AGENT" > '{d}/user_agent'
 case "$*" in
   *"--compartment-id="*"instance-console-connection list"*) exit 96 ;;
   *"instance-console-connection list"*)
@@ -1932,6 +1935,15 @@ esac
             .expect("no create call");
         let (_, rest) = create.split_once(r#"{"console":""#).unwrap();
         rest.split_once('"').unwrap().0.to_string()
+    }
+
+    #[test]
+    fn console_requests_name_console_in_the_user_agent() {
+        let fx = fixture(&good(), instances(), "exit 0");
+        run_with_progress(&fx.opts, &|| Ok(()), &|_| (), &|| ()).unwrap();
+        // The last call is the supervisor's: it deletes the connection.
+        let agent = fs::read_to_string(fx.path("user_agent")).unwrap();
+        assert!(agent.contains("console/"), "{agent}");
     }
 
     #[test]

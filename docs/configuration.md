@@ -287,6 +287,15 @@ Console makes a throwaway RSA key (`rsa_bits`) with `ssh-keygen` in a private (m
 (`~/.cache/console`), never in `/tmp`. A connection kept with `keep` cannot
 be reused once that key is gone.
 
+OCI's audit log records `console/VERSION` as the user agent of the requests
+that open and close a connection. To let a watcher verify that it was really
+Console, put a random key of at least 32 characters (for example
+`openssl rand -hex 32`) in `~/.config/console/oci-signing-key`, or name its
+file in `CONSOLE_OCI_SIGNING_KEY_FILE` (empty: off). The tag then carries the
+time and an HMAC over the instance and the time. A key that is missing,
+unreadable or too short never stops a console from opening; its requests are
+only not signed.
+
 Set either `identity` or `identity_command`. For an RSA SSH key
 stored in Bitwarden, point OpenSSH at rbw's SSH agent and select the key
 by item name or UUID. The private key stays with the agent.
