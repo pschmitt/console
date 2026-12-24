@@ -368,6 +368,14 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // A parallel test can fork while the script is still open for writing,
+        // which makes running it fail with "text file busy" for a moment.
+        while Command::new(&binary)
+            .status()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy)
+        {
+            std::thread::yield_now();
+        }
         let config = Config::parse(
             &format!(
                 "[consoles.desktop]\ntype = \"rdp\"\nhost = \"example.test\"\nusername = \"fixture\"\npassword_command = '\"{}\" get test'",
