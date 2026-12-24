@@ -9,13 +9,15 @@ use ironrdp::connector::{self, ClientConnector, Credentials};
 use ironrdp::core::WriteBuf;
 use ironrdp::dvc::DrdynvcClient;
 use ironrdp::graphics::image_processing::PixelFormat;
-use ironrdp::pdu::gcc::KeyboardType;
+use ironrdp::pdu::gcc::{ConnectionType, KeyboardType, RdpVersion};
 use ironrdp::pdu::geometry::{InclusiveRectangle, Rectangle};
 use ironrdp::pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp::pdu::input::mouse::{MousePdu, PointerFlags};
-use ironrdp::pdu::rdp::capability_sets::MajorPlatformType;
+use ironrdp::pdu::rdp::capability_sets::{
+    MajorPlatformType, RailSupportLevel, client_codecs_capabilities,
+};
 use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStageBuilder, ActiveStageOutput, fast_path};
+use ironrdp::session::{ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_tokio::{FramedWrite, TokioFramed};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, mpsc};
@@ -137,9 +139,17 @@ fn connector_config(
             width: 1280,
             height: 800,
         },
+        monitor_layout: None,
         desktop_scale_factor: 0,
+        desktop_physical_size: None,
+        desktop_orientation: None,
+        device_scale_factor: None,
+        monitor_extended_layout: None,
+        relative_mouse_input: false,
         enable_tls: true,
         enable_credssp: true,
+        // Never fall back to unencrypted Standard RDP Security.
+        enable_standard_rdp_security: false,
         credentials: Credentials::UsernamePassword {
             username: username.into(),
             password: password.into(),
@@ -147,31 +157,47 @@ fn connector_config(
         domain,
         client_build: 0,
         client_name: "console".into(),
-        keyboard_type: KeyboardType::IbmEnhanced,
+        keyboard_type: KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
         keyboard_layout: match keymap.unwrap_or_else(Layout::detect) {
             Layout::De => 0x407,
             Layout::Us => 0x409,
         },
+        connection_type: ConnectionType::Lan,
         ime_file_name: String::new(),
-        bitmap: None,
+        // Without codecs IronRDP only advertises plain bitmap updates.
+        bitmap: Some(connector::BitmapConfig {
+            lossy_compression: false,
+            color_depth: 32,
+            codecs: client_codecs_capabilities(&[]).expect("the default codecs are valid"),
+            drawing_orders: false,
+        }),
         dig_product_id: String::new(),
         client_dir: "C:\\Windows\\System32\\mstscax.dll".into(),
         alternate_shell: String::new(),
         work_dir: String::new(),
+        remote_application_mode: false,
+        rail_support_level: RailSupportLevel::empty(),
         platform: MajorPlatformType::UNIX,
         hardware_id: None,
         request_data: None,
         autologon: true,
+        #[expect(deprecated, reason = "the field has to be set")]
         enable_audio_playback: false,
+        enable_audio_capture: false,
+        redirect_multiple_audio_devices: false,
+        audio_playback_mode: Some(connector::AudioPlaybackMode::Disabled),
         performance_flags: Default::default(),
         license_cache: None,
         timezone_info: Default::default(),
+        dynamic_time_zone: None,
         compression_type: None,
         enable_server_pointer: true,
         pointer_software_rendering: true,
         multitransport_flags: None,
+        support_dyn_vc_gfx_protocol: false,
+        rdp_version: RdpVersion::V5_PLUS,
     }
 }
 
@@ -226,8 +252,8 @@ async fn establish(
     let cert =
         x509_cert::Certificate::from_der(leaf.as_ref()).context("invalid RDP certificate")?;
     let key = cert
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .as_bytes()
         .context("invalid RDP certificate public key")?
@@ -244,6 +270,7 @@ async fn establish(
         None,
     )
     .await
+    .and_then(connector::ConnectionOutcome::into_connected)
     .map_err(|_| anyhow::anyhow!("RDP authentication or session setup failed"))?;
     Ok((result, wire))
 }
@@ -299,7 +326,8 @@ async fn run(
         let outputs = tokio::select! {
             frame = reader.read_pdu() => {
                 let (action, payload) = frame.context("RDP connection closed")?;
-                stage.process(&mut image, action, &payload)
+                // Server bandwidth measurements need the arrival time.
+                stage.process(&mut image, action, &payload, reader.last_read_at())
             }
             input = commands.recv() => {
                 let Some(input) = input else { return Ok(()) };
@@ -343,7 +371,7 @@ async fn run(
                 ActiveStageOutput::DeactivateAll => {
                     let mut activation = activation_factory.create();
                     let mut buffer = WriteBuf::new();
-                    let (desktop_size, share_id, server_pointer, software_pointer) =
+                    let (desktop_size, share_id, chunk_size, server_pointer, software_pointer) =
                         tokio::time::timeout(Duration::from_secs(30), async {
                             loop {
                                 let written = ironrdp_tokio::single_sequence_step_read(
@@ -359,13 +387,16 @@ async fn run(
                                 if let ConnectionActivationState::Finalized {
                                     desktop_size,
                                     share_id,
+                                    static_channel_chunk_size,
                                     enable_server_pointer,
                                     pointer_software_rendering,
+                                    ..
                                 } = activation.connection_activation_state()
                                 {
                                     break Ok::<_, anyhow::Error>((
                                         desktop_size,
                                         share_id,
+                                        static_channel_chunk_size,
                                         enable_server_pointer,
                                         pointer_software_rendering,
                                     ));
@@ -377,19 +408,16 @@ async fn run(
                     let size = (desktop_size.width, desktop_size.height);
                     check_size(size)?;
                     image = DecodedImage::new(PixelFormat::BgrA32, size.0, size.1);
-                    stage.set_fastpath_processor(
-                        fast_path::ProcessorBuilder {
-                            io_channel_id: activation.io_channel_id(),
-                            user_channel_id: activation.user_channel_id(),
-                            share_id,
-                            enable_server_pointer: server_pointer,
-                            pointer_software_rendering: software_pointer,
-                            bulk_decompressor: None,
-                        }
-                        .build(),
-                    );
-                    stage.set_share_id(share_id);
-                    stage.set_enable_server_pointer(server_pointer);
+                    if !stage.reactivate(
+                        activation.io_channel_id(),
+                        activation.user_channel_id(),
+                        share_id,
+                        server_pointer,
+                        software_pointer,
+                        chunk_size,
+                    ) {
+                        bail!("RDP session reactivation failed");
+                    }
                     updates.send(Ok(Update::Resolution(size.into()))).await?;
                     if layout_announced {
                         let matched = requested.take() == Some(size);

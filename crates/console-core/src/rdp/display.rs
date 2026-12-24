@@ -6,7 +6,7 @@ use ironrdp::displaycontrol::{
     CHANNEL_NAME,
     pdu::{DisplayControlMonitorLayout, DisplayControlPdu, MonitorLayoutEntry},
 };
-use ironrdp::dvc::{DvcMessage, DvcProcessor, encode_dvc_messages};
+use ironrdp::dvc::{DvcClientProcessor, DvcMessage, DvcProcessor, encode_dvc_messages};
 use ironrdp::pdu::{PduResult, decode_err};
 use ironrdp::session::ActiveStage;
 use ironrdp::svc::ChannelFlags;
@@ -28,8 +28,7 @@ impl DvcProcessor for DisplayControl {
     }
 
     fn process(&mut self, _: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
-        // Decode the Display Control header before reading capability fields.
-        // IronRDP 0.8's DisplayControlClient reads the fields at byte zero.
+        // The capability fields follow the Display Control header.
         if let DisplayControlPdu::Caps(caps) = decode(payload).map_err(|e| decode_err!(e))? {
             self.max_area = caps.max_monitor_area();
         }
@@ -37,11 +36,12 @@ impl DvcProcessor for DisplayControl {
     }
 }
 
+impl DvcClientProcessor for DisplayControl {}
+
 pub(super) fn display_limit(stage: &mut ActiveStage) -> Option<(u32, u64)> {
     let channel = stage.get_dvc::<DisplayControl>()?;
-    let control = channel.channel_processor_downcast_ref::<DisplayControl>()?;
-    let id = channel.channel_id()?;
-    (control.max_area >= 200 * 200).then_some((id, control.max_area))
+    let max_area = channel.processor().max_area;
+    (max_area >= 200 * 200).then_some((channel.channel_id(), max_area))
 }
 
 pub(super) fn resize_frame(
